@@ -16,6 +16,9 @@ import { Ionicons } from "@expo/vector-icons";
 import * as SecureStore from "expo-secure-store";
 import * as Clipboard from "expo-clipboard";
 import * as ImagePicker from "expo-image-picker";
+import * as FileSystem from 'expo-file-system/legacy';
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { getDynamicLocalUri } from "../utils/mediaCache";
 import CryptoJS from "crypto-js";
 
 const ProfileScreen = ({ navigation }) => {
@@ -33,11 +36,20 @@ const ProfileScreen = ({ navigation }) => {
 
   const loadProfile = async () => {
     try {
-      const n = await SecureStore.getItemAsync("locksy_nickname");
-      const a = await SecureStore.getItemAsync("locksy_avatar_uri");
+      let n = await SecureStore.getItemAsync("locksy_nickname");
+      if (!n) {
+        n = await AsyncStorage.getItem("locksy_nickname");
+      }
+
+      let a = await SecureStore.getItemAsync("locksy_avatar_uri");
+      if (!a) {
+        a = await AsyncStorage.getItem("locksy_avatar_uri");
+      }
+
       const c = await SecureStore.getItemAsync("locksy_client_id");
+
       if (n) setNickname(n);
-      if (a) setAvatarUri(a);
+      if (a) setAvatarUri(getDynamicLocalUri(a));
       if (c) setClientId(c);
     } catch (e) {
       console.warn("Failed to load profile:", e);
@@ -58,13 +70,29 @@ const ProfileScreen = ({ navigation }) => {
         return;
       }
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: [ImagePicker.MediaType.Image],
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.8,
       });
-      const uri = result.assets?.[0]?.uri || result.uri;
-      if (!result.cancelled && uri) setAvatarUri(uri);
+
+      const sourceUri = result.assets?.[0]?.uri || result.uri;
+      if (!result.cancelled && sourceUri) {
+        // Move to permanent storage
+        const filename = `profile_${Date.now()}.jpg`;
+        const destUri = `${FileSystem.documentDirectory}${filename}`;
+        await FileSystem.copyAsync({ from: sourceUri, to: destUri });
+        setAvatarUri(destUri);
+
+        // Auto-save the avatar change immediately for better reliability
+        try {
+          await SecureStore.setItemAsync("locksy_avatar_uri", destUri);
+          await AsyncStorage.setItem("locksy_avatar_uri", destUri);
+          console.log("[Profile] Avatar auto-saved:", destUri);
+        } catch (saveErr) {
+          console.warn("[Profile] Failed to auto-save avatar:", saveErr);
+        }
+      }
     } catch (e) {
       console.warn("Image pick error", e);
     }
@@ -101,9 +129,15 @@ const ProfileScreen = ({ navigation }) => {
   const handleSave = async () => {
     setIsSaving(true);
     try {
-      if (nickname) await SecureStore.setItemAsync("locksy_nickname", nickname);
-      if (avatarUri)
+      if (nickname) {
+        await SecureStore.setItemAsync("locksy_nickname", nickname);
+        await AsyncStorage.setItem("locksy_nickname", nickname);
+      }
+      if (avatarUri) {
+        // We store the full URI, getDynamicLocalUri will resolve it correctly on next load
         await SecureStore.setItemAsync("locksy_avatar_uri", avatarUri);
+        await AsyncStorage.setItem("locksy_avatar_uri", avatarUri);
+      }
       Alert.alert("Saved", "Profile saved locally.");
     } catch (e) {
       console.warn("Save error", e);

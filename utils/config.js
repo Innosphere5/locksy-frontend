@@ -27,7 +27,7 @@ export const SERVER_CONFIG = {
     transports: ["websocket", "polling"],
     pingInterval: 25000,
     pingTimeout: 20000,
-    maxHttpBufferSize: 1e6, // 1MB
+    maxHttpBufferSize: 150 * 1024 * 1024, // 150MB
     allowEIO3: true,
   },
 
@@ -49,7 +49,7 @@ export const SERVER_CONFIG = {
 export const CLIENT_CONFIG = {
   // Server Connection
   SOCKET_SERVER_URL:
-    process.env.REACT_APP_SOCKET_SERVER || "http://localhost:3000",
+    process.env.REACT_APP_SOCKET_SERVER || "http://192.168.1.2:3000",
   SOCKET_RECONNECTION_ATTEMPTS: 5,
   SOCKET_RECONNECTION_DELAY: 2000,
 
@@ -58,10 +58,17 @@ export const CLIENT_CONFIG = {
     process.env.REACT_APP_ENCRYPTION_KEY || "secure-chat-app-default-key-2024",
   ENCRYPTION_ALGORITHM: "AES-256",
 
+  // Media Limits
+  MAX_IMAGE_MB: 95,
+  MAX_DOC_MB: 55,
+  MAX_VIDEO_MB: 150, // 100-150 MB range for video uploads
+  MAX_VIDEO_DURATION_SEC: 90,
+  UPLOAD_THRESHOLD_MB: 5, // Upload via HTTP if larger than this
+
   // Message Settings
   MAX_MESSAGE_LENGTH: 1000,
-  TYPING_TIMEOUT: 2000, // milliseconds
-  MESSAGE_LOAD_LIMIT: 50,
+  TYPING_TIMEOUT: 9000, // milliseconds
+  MESSAGE_LOAD_LIMIT: 900,
   OFFLINE_QUEUE_TIMEOUT: 30000,
 
   // Storage
@@ -252,7 +259,7 @@ export const VALIDATION_RULES = {
 
   // File validation
   FILE: {
-    MAX_SIZE: 10 * 1024 * 1024, // 10MB
+    MAX_SIZE: 150 * 1024 * 1024, // 150MB (video 100-150 MB range)
     ALLOWED_TYPES: [
       "image/jpeg",
       "image/png",

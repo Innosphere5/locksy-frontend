@@ -9,13 +9,14 @@ import {
   RefreshControl,
   Alert,
   ActivityIndicator,
-  SafeAreaView,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { useFocusEffect } from "@react-navigation/native";
 import { Ionicons } from "@expo/vector-icons";
 import { useChat } from "../context/ChatContext";
 import GroupItem from "../components/GroupItem";
 import EnhancedStorageService from "../utils/storageEnhanced";
+
 
 /**
  * GroupListScreen - Displays all groups with real-time updates
@@ -71,11 +72,12 @@ const GroupListScreen = ({ navigation }) => {
     // Mark messages as read
     EnhancedStorageService.clearUnreadCount(group.id);
 
-    navigation.navigate("ChatScreen", {
+    navigation.navigate("GroupChat", {
       groupId: group.id,
       groupName: group.name,
+      groupAvatar: group.avatar || null,
       groupColor: group.color,
-      members: group.members,
+      members: group.members?.length || 0,
     });
   };
 
@@ -87,7 +89,7 @@ const GroupListScreen = ({ navigation }) => {
     Alert.alert("Group Options", `Options for ${group.name}`, [
       {
         text: "Cancel",
-        onPress: () => {},
+        onPress: () => { },
         style: "cancel",
       },
       {
@@ -105,7 +107,8 @@ const GroupListScreen = ({ navigation }) => {
                 text: "Delete",
                 onPress: async () => {
                   try {
-                    await EnhancedStorageService.deleteGroup(group.id);
+                    // Move to vault instead of permanent deletion
+                    await EnhancedStorageService.vaultGroup(group.id);
                     await loadGroups();
                   } catch (error) {
                     Alert.alert("Error", "Failed to delete group");
@@ -130,6 +133,7 @@ const GroupListScreen = ({ navigation }) => {
       group={item}
       unreadCount={getUnreadCount(item.id)}
       onPress={() => handleGroupPress(item)}
+      onAvatarPress={() => navigation.navigate("GroupAdmin", { groupId: item.id })}
       onLongPress={() => handleGroupLongPress(item)}
     />
   );
@@ -322,6 +326,7 @@ const styles = StyleSheet.create({
   },
   listContent: {
     paddingVertical: 8,
+    paddingBottom: 120,
     flexGrow: 1,
   },
   loadingContainer: {

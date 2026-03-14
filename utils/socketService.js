@@ -9,6 +9,7 @@
  */
 
 import { io } from "socket.io-client";
+import EnhancedStorageService from "./storageEnhanced";
 
 class SocketService {
   constructor() {
@@ -85,20 +86,24 @@ class SocketService {
         let connectionResolved = false;
 
         // Connection established
-        this.socket.on("connect", () => {
+        this.socket.on("connect", async () => {
           console.log(
             "[SocketService] ✅ Socket connected with ID:",
             this.socket.id,
           );
 
-          // Register with server using phone number
+          // Fetch privacy settings to determine invisible mode
+          const privacySettings = await EnhancedStorageService.getPrivacySettings();
+          const invisibleMode = privacySettings?.invisibleMode || false;
+
+          // Register with server using phone number and invisible flag
           this.socket.emit(
             "register",
-            { phoneNumber: normalizedPhone },
+            { phoneNumber: normalizedPhone, invisible: invisibleMode },
             (response) => {
               if (response?.success) {
                 console.log(
-                  "[SocketService] ✅ Registered successfully with server",
+                  "[SocketService] ✅ Registered successfully with server (invisible:", invisibleMode, ")"
                 );
                 this.isConnected = true;
                 this.emit("connection_established", response);
@@ -128,6 +133,39 @@ class SocketService {
           this.emit("new_message", message);
         });
 
+        // View-once message opened notification (sender receives this)
+        this.socket.on("view_once_opened", (data) => {
+          console.log("[SocketService] 👁️ View-once message opened:", data.messageId);
+          this.emit("view_once_opened", data);
+        });
+
+        // Emoji reaction received
+        this.socket.on("message_reacted", (data) => {
+          console.log("[SocketService] 😀 Reaction received:", data.emoji, "on", data.messageId);
+          this.emit("message_reacted", data);
+        });
+
+        // --- Group Chat Listeners (New) ---
+        this.socket.on("group_added", (data) => {
+          console.log("[SocketService] 👥 Group added:", data.group?.name);
+          this.emit("group_added", data);
+        });
+
+        this.socket.on("group_message", (data) => {
+          console.log("[SocketService] 📨 Group message from:", data.message?.from);
+          this.emit("group_message", data);
+        });
+
+        this.socket.on("group_updated", (data) => {
+          console.log("[SocketService] 🔄 Group updated:", data.group?.name);
+          this.emit("group_updated", data);
+        });
+
+        this.socket.on("group_message_deleted", (data) => {
+          console.log("[SocketService] 🗑️ Group message deleted:", data.messageId);
+          this.emit("group_message_deleted", data);
+        });
+
         // Receive offline messages (when user comes online)
         this.socket.on("offline_messages", (data) => {
           console.log(
@@ -135,12 +173,30 @@ class SocketService {
           );
           data.messages.forEach((msg) => {
             console.log(
-              "[SocketService] 📨 Delivering offline message from:",
-              msg.from,
+              "[SocketService] 📨 Delivering offline message/event:",
+              msg.from || msg.type,
             );
-            this.emit("new_message", msg);
+            if (msg.type === "group_added") {
+              this.emit("group_added", { group: msg.group });
+            } else if (msg.type === "group_updated") {
+              this.emit("group_updated", { group: msg.group });
+            } else if (msg.type === "view_once_opened") {
+              this.emit("view_once_opened", msg);
+            } else if (msg.type === "message_reacted") {
+              this.emit("message_reacted", msg);
+            } else if (msg.isGroupMessage) {
+              this.emit("group_message", { message: msg });
+            } else {
+              this.emit("new_message", msg);
+            }
           });
           this.emit("offline_messages_delivered", data);
+        });
+
+        // Group deleted notification
+        this.socket.on("group_deleted", (data) => {
+          console.log("[SocketService] 🗑️ Group deleted:", data.groupId);
+          this.emit("group_deleted", data);
         });
 
         // Error handling - DON'T reject on connect_error, keep retrying
@@ -198,7 +254,7 @@ class SocketService {
    * @param {string} messageId - Optional message ID (if not provided, will be generated)
    * @returns {Promise<object>} Server response
    */
-  async sendMessage(recipientPhone, text, messageId = null, images = []) {
+  async sendMessage(recipientPhone, text, messageId = null, images = [], isViewOnce = false) {
     return new Promise((resolve, reject) => {
       if (!this.isConnected) {
         reject(new Error("Not connected to server"));
@@ -227,6 +283,7 @@ class SocketService {
         to: recipientPhone, // Recipient's phone number
         text: text ? text.trim() : "",
         images: images || [],
+        isViewOnce: isViewOnce || false,
         timestamp: new Date().toISOString(),
       };
 
@@ -252,10 +309,307 @@ class SocketService {
         }
       });
 
-      // Timeout after 5 seconds
+      // Timeout after 30 seconds
       setTimeout(() => {
         reject(new Error("Send timeout"));
-      }, 5000);
+      }, 30000);
+    });
+  }
+
+  /**
+   * Delete a message
+   * @param {string} recipientPhone - Recipient's normalized phone number
+   * @param {string} messageId - ID of the message to delete
+   * @returns {Promise<object>} Server response
+   */
+  async deleteMessage(recipientPhone, messageId) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new Error("Not connected to server"));
+        return;
+      }
+      if (!recipientPhone || !messageId) {
+        reject(new Error("Recipient phone and message ID required"));
+        return;
+      }
+
+      this.socket.emit("delete_message", { messageId, to: recipientPhone }, (response) => {
+        if (response?.success) {
+          console.log("[SocketService] ✅ Message deletion sent:", messageId);
+          resolve(response);
+        } else {
+          console.error("[SocketService] ❌ Delete failed:", response);
+          reject(new Error(response?.error || "Delete failed"));
+        }
+      });
+      setTimeout(() => reject(new Error("Delete timeout")), 5000);
+    });
+  }
+
+  /**
+   * Edit a message
+   * @param {string} recipientPhone - Recipient's normalized phone number
+   * @param {string} messageId - ID of the message to edit
+   * @param {string} newText - New text content
+   * @returns {Promise<object>} Server response
+   */
+  async editMessage(recipientPhone, messageId, newText) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new Error("Not connected to server"));
+        return;
+      }
+      if (!recipientPhone || !messageId || newText === undefined) {
+        reject(new Error("Recipient phone, message ID, and new text required"));
+        return;
+      }
+
+      this.socket.emit("edit_message", { messageId, to: recipientPhone, newText }, (response) => {
+        if (response?.success) {
+          console.log("[SocketService] ✅ Message edit sent:", messageId);
+          resolve(response);
+        } else {
+          console.error("[SocketService] ❌ Edit failed:", response);
+          reject(new Error(response?.error || "Edit failed"));
+        }
+      });
+      setTimeout(() => reject(new Error("Edit timeout")), 5000);
+    });
+  }
+
+  /**
+   * Notify server that a view-once message was opened by the receiver
+   * @param {string} senderPhone - The original sender's phone number
+   * @param {string} messageId - ID of the view-once message
+   * @returns {Promise<object>} Server response
+   */
+  async emitViewOnceSeen(senderPhone, messageId) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new Error("Not connected to server"));
+        return;
+      }
+      if (!senderPhone || !messageId) {
+        reject(new Error("Sender phone and message ID required"));
+        return;
+      }
+
+      let settled = false;
+      this.socket.emit("view_once_seen", { senderPhone, messageId }, (response) => {
+        if (settled) return;
+        settled = true;
+        if (response?.success) {
+          console.log("[SocketService] ✅ View-once seen notification sent:", messageId);
+          resolve(response);
+        } else {
+          console.error("[SocketService] ❌ View-once seen failed:", response);
+          reject(new Error(response?.error || "View-once seen notification failed"));
+        }
+      });
+      setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("View-once seen timeout"));
+        }
+      }, 10000);
+    });
+  }
+
+  /**
+   * Send an emoji reaction on a message
+   * @param {string} recipientPhone - Recipient's phone number
+   * @param {string} messageId - ID of the message to react to
+   * @param {string} emoji - The emoji reaction
+   * @returns {Promise<object>} Server response
+   */
+  async reactToMessage(recipientPhone, messageId, emoji) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new Error("Not connected to server"));
+        return;
+      }
+      if (!recipientPhone || !messageId || !emoji) {
+        reject(new Error("Recipient phone, message ID, and emoji required"));
+        return;
+      }
+
+      let settled = false;
+      this.socket.emit("react_message", {
+        to: recipientPhone,
+        messageId,
+        emoji,
+        reactorPhone: this.phoneNumber,
+      }, (response) => {
+        if (settled) return;
+        settled = true;
+        if (response?.success) {
+          console.log("[SocketService] ✅ Reaction sent:", emoji, "on", messageId);
+          resolve(response);
+        } else {
+          console.error("[SocketService] ❌ Reaction failed:", response);
+          reject(new Error(response?.error || "Reaction failed"));
+        }
+      });
+      setTimeout(() => {
+        if (!settled) {
+          settled = true;
+          reject(new Error("Reaction timeout"));
+        }
+      }, 10000);
+    });
+  }
+
+  // ─── Group Chat Methods ──────────────────────────────────────────────
+
+  /**
+   * Create a new group on the server (which broadcasts to members)
+   * @param {object} group - The complete group object with a members array
+   * @returns {Promise<object>} Server response
+   */
+  async createGroup(group) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new Error("Not connected to server"));
+        return;
+      }
+      this.socket.emit("create_group", { group }, (response) => {
+        if (response?.success) {
+          console.log("[SocketService] ✅ Group creation broadcasted:", group.name);
+          resolve(response);
+        } else {
+          console.error("[SocketService] ❌ Group creation failed:", response);
+          reject(new Error(response?.error || "Group creation failed"));
+        }
+      });
+      setTimeout(() => reject(new Error("Group creation timeout")), 5000);
+    });
+  }
+
+  /**
+   * Send a message to a group
+   * @param {object} message - The message object
+   * @param {Array} members - The array of members to broadcast to
+   * @returns {Promise<object>} Server response
+   */
+  async sendGroupMessage(message, members) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new Error("Not connected to server"));
+        return;
+      }
+      this.socket.emit("send_group_message", { message, members }, (response) => {
+        if (response?.success) {
+          console.log("[SocketService] ✅ Group message sent:", message.id);
+          resolve(response);
+        } else {
+          console.error("[SocketService] ❌ Group message failed:", response);
+          reject(new Error(response?.error || "Group message failed"));
+        }
+      });
+      setTimeout(() => reject(new Error("Group message timeout")), 30000);
+    });
+  }
+
+  /**
+   * Delete a message in a group
+   * @param {string} groupId - ID of the group
+   * @param {string} messageId - ID of the message to delete
+   * @returns {Promise<object>} Server response
+   */
+  async deleteGroupMessage(groupId, messageId) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new Error("Not connected to server"));
+        return;
+      }
+      if (!groupId || !messageId) {
+        reject(new Error("Group ID and Message ID required"));
+        return;
+      }
+      this.socket.emit("delete_group_message", { groupId, messageId }, (response) => {
+        if (response?.success) {
+          console.log("[SocketService] ✅ Group message deletion sent:", messageId);
+          resolve(response);
+        } else {
+          console.error("[SocketService] ❌ Group message delete failed:", response);
+          reject(new Error(response?.error || "Group message delete failed"));
+        }
+      });
+      setTimeout(() => reject(new Error("Group message delete timeout")), 5000);
+    });
+  }
+
+  /**
+   * Update group members and broadcast
+   * @param {object} group - The updated group object
+   * @returns {Promise<object>} Server response
+   */
+  async updateGroupMembers(group) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new Error("Not connected to server"));
+        return;
+      }
+      this.socket.emit("update_group_members", { group }, (response) => {
+        if (response?.success) {
+          console.log("[SocketService] ✅ Group members updated:", group.name);
+          resolve(response);
+        } else {
+          console.error("[SocketService] ❌ Group update failed:", response);
+          reject(new Error(response?.error || "Group update failed"));
+        }
+      });
+      setTimeout(() => reject(new Error("Group update timeout")), 5000);
+    });
+  }
+
+  /**
+   * Leave a group
+   * @param {string} groupId 
+   * @param {string} phoneNumber 
+   * @returns {Promise<object>}
+   */
+  async leaveGroup(groupId, phoneNumber) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new Error("Not connected to server"));
+        return;
+      }
+      this.socket.emit("leave_group", { groupId, phoneNumber }, (response) => {
+        if (response?.success) {
+          console.log("[SocketService] ✅ Leave group request sent:", groupId);
+          resolve(response);
+        } else {
+          console.error("[SocketService] ❌ Leave group failed:", response);
+          reject(new Error(response?.error || "Leave group failed"));
+        }
+      });
+      setTimeout(() => reject(new Error("Leave group timeout")), 5000);
+    });
+  }
+
+  /**
+   * Delete a group
+   * @param {string} groupId 
+   * @param {string} adminPhone 
+   * @returns {Promise<object>}
+   */
+  async deleteGroup(groupId, adminPhone) {
+    return new Promise((resolve, reject) => {
+      if (!this.isConnected) {
+        reject(new Error("Not connected to server"));
+        return;
+      }
+      this.socket.emit("delete_group", { groupId, adminPhone }, (response) => {
+        if (response?.success) {
+          console.log("[SocketService] ✅ Delete group request sent:", groupId);
+          resolve(response);
+        } else {
+          console.error("[SocketService] ❌ Delete group failed:", response);
+          reject(new Error(response?.error || "Delete group failed"));
+        }
+      });
+      setTimeout(() => reject(new Error("Delete group timeout")), 5000);
     });
   }
 

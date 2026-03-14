@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useState, useEffect } from "react";
 import {
   View,
   Text,
@@ -8,16 +8,66 @@ import {
   ScrollView,
   Platform,
   Alert,
+  ActivityIndicator,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import EnhancedStorageService from "../utils/storageEnhanced";
 
 const PrivacySecurityScreen = ({ navigation }) => {
-  const [invisibleMode, setInvisibleMode] = useState(true);
+  const [invisibleMode, setInvisibleMode] = useState(false);
   const [appLock, setAppLock] = useState(false);
   const [failedLoginProtection, setFailedLoginProtection] = useState(false);
-  const [eraseMetadata, setEraseMetadata] = useState(true);
-  const [killSessions, setKillSessions] = useState(true);
-  const [alertContacts, setAlertContacts] = useState(false);
+  const [chatAutoClose, setChatAutoClose] = useState('5m');
+  const [selfDestruct, setSelfDestruct] = useState('30d');
+  const [isLoading, setIsLoading] = useState(true);
+
+  useEffect(() => {
+    loadSettings();
+  }, []);
+
+  const loadSettings = async () => {
+    const settings = await EnhancedStorageService.getPrivacySettings();
+    setInvisibleMode(settings.invisibleMode || false);
+    setAppLock(settings.appLock || false);
+    setFailedLoginProtection(settings.failedLoginProtection || false);
+    setChatAutoClose(settings.chatAutoClose || '5m');
+    setSelfDestruct(settings.selfDestruct || '30d');
+    setIsLoading(false);
+  };
+
+  const updateSetting = async (key, value) => {
+    await EnhancedStorageService.updatePrivacySettings({ [key]: value });
+  };
+
+  const CHAT_AUTO_CLOSE_OPTIONS = ['immediate', '1m', '5m', '10m', 'never'];
+  const SELF_DESTRUCT_OPTIONS = ['none', '1d', '7d', '30d'];
+
+  const cycleChatAutoClose = () => {
+    const idx = CHAT_AUTO_CLOSE_OPTIONS.indexOf(chatAutoClose);
+    const nextVal = CHAT_AUTO_CLOSE_OPTIONS[(idx + 1) % CHAT_AUTO_CLOSE_OPTIONS.length] || '5m';
+    setChatAutoClose(nextVal);
+    updateSetting('chatAutoClose', nextVal);
+  };
+
+  const cycleSelfDestruct = () => {
+    const idx = SELF_DESTRUCT_OPTIONS.indexOf(selfDestruct);
+    const nextVal = SELF_DESTRUCT_OPTIONS[(idx + 1) % SELF_DESTRUCT_OPTIONS.length] || 'none';
+    setSelfDestruct(nextVal);
+    updateSetting('selfDestruct', nextVal);
+  };
+
+  const formatOption = (opt) => {
+    if (opt === 'immediate') return 'Immediate';
+    if (opt === '1m') return '1 min';
+    if (opt === '5m') return '5 mins';
+    if (opt === '10m') return '10 mins';
+    if (opt === '1d') return '1 day';
+    if (opt === '7d') return '7 days';
+    if (opt === '30d') return '30 days';
+    if (opt === 'none') return 'None (Disabled)';
+    if (opt === 'never') return 'Never';
+    return opt;
+  };
 
   const handleWipeStorage = () => {
     Alert.alert(
@@ -28,8 +78,17 @@ const PrivacySecurityScreen = ({ navigation }) => {
         {
           text: "Wipe All Data",
           style: "destructive",
-          onPress: () => {
-            // Handle wipe
+          onPress: async () => {
+            const success = await EnhancedStorageService.wipeAllData();
+            if (success) {
+              Alert.alert("Success", "All data has been wiped. Restarting app...");
+              navigation.reset({
+                index: 0,
+                routes: [{ name: "Splash" }],
+              });
+            } else {
+              Alert.alert("Error", "Failed to wipe some data. Please reinstall the app for a clean start.");
+            }
           },
         },
       ],
@@ -45,6 +104,14 @@ const PrivacySecurityScreen = ({ navigation }) => {
       <View style={[styles.toggleKnob, value && styles.toggleKnobActive]} />
     </TouchableOpacity>
   );
+
+  if (isLoading) {
+    return (
+      <View style={[styles.container, { justifyContent: "center", alignItems: "center" }]}>
+        <ActivityIndicator size="large" color="#2563eb" />
+      </View>
+    );
+  }
 
   return (
     <View style={styles.container}>
@@ -82,7 +149,10 @@ const PrivacySecurityScreen = ({ navigation }) => {
           </View>
           <ToggleSwitch
             value={invisibleMode}
-            onValueChange={setInvisibleMode}
+            onValueChange={(val) => {
+              setInvisibleMode(val);
+              updateSetting('invisibleMode', val);
+            }}
           />
         </View>
 
@@ -93,10 +163,16 @@ const PrivacySecurityScreen = ({ navigation }) => {
           <View style={styles.settingContent}>
             <Text style={styles.settingTitle}>App Lock</Text>
             <Text style={styles.settingSubtitle}>
-              Require FaceID or Passcode
+              Biometric / Device Authentication
             </Text>
           </View>
-          <ToggleSwitch value={appLock} onValueChange={setAppLock} />
+          <ToggleSwitch
+            value={appLock}
+            onValueChange={(val) => {
+              setAppLock(val);
+              updateSetting('appLock', val);
+            }}
+          />
         </View>
 
         <View style={styles.settingCard}>
@@ -106,85 +182,50 @@ const PrivacySecurityScreen = ({ navigation }) => {
           <View style={styles.settingContent}>
             <Text style={styles.settingTitle}>Failed Login Protection</Text>
             <Text style={styles.settingSubtitle}>
-              Wipe data after 3 attempts
+              Force new password after 5 attempts
             </Text>
           </View>
           <ToggleSwitch
             value={failedLoginProtection}
-            onValueChange={setFailedLoginProtection}
+            onValueChange={(val) => {
+              setFailedLoginProtection(val);
+              updateSetting('failedLoginProtection', val);
+            }}
           />
         </View>
 
         {/* Automated Privacy */}
         <Text style={styles.sectionTitle}>AUTOMATED PRIVACY</Text>
 
-        <TouchableOpacity style={styles.settingCard} activeOpacity={0.7}>
+        <TouchableOpacity style={styles.settingCard} activeOpacity={0.7} onPress={cycleChatAutoClose}>
           <View style={[styles.settingIcon, { backgroundColor: "#f3f4f6" }]}>
             <Ionicons name="time-outline" size={24} color="#6b7280" />
           </View>
           <View style={styles.settingContent}>
             <Text style={styles.settingTitle}>Chat Auto-Close</Text>
-            <Text style={styles.settingSubtitle}>5 mins</Text>
+            <Text style={styles.settingSubtitle}>Lock app after {formatOption(chatAutoClose)}</Text>
           </View>
-          <Ionicons name="chevron-forward" size={20} color="#d1d5db" />
+          <Ionicons name="swap-horizontal" size={20} color="#d1d5db" />
         </TouchableOpacity>
 
-        <TouchableOpacity style={styles.settingCard} activeOpacity={0.7}>
+        <TouchableOpacity style={styles.settingCard} activeOpacity={0.7} onPress={cycleSelfDestruct}>
           <View style={[styles.settingIcon, { backgroundColor: "#f3f4f6" }]}>
             <Ionicons name="trash-outline" size={24} color="#6b7280" />
           </View>
           <View style={styles.settingContent}>
             <Text style={styles.settingTitle}>Self-Destruction</Text>
-            <Text style={styles.settingSubtitle}>30 days</Text>
+            <Text style={styles.settingSubtitle}>Wipe data after {formatOption(selfDestruct)} inactivity</Text>
           </View>
-          <Ionicons name="chevron-forward" size={20} color="#d1d5db" />
+          <Ionicons name="swap-horizontal" size={20} color="#d1d5db" />
         </TouchableOpacity>
 
         <View style={styles.infoBox}>
           <Text style={styles.infoText}>
-            Data will be permanently erased after the set period of inactivity.
+            Privacy settings are applied locally to this device and take effect immediately.
           </Text>
         </View>
 
-        {/* Emergency Protocols */}
-        <Text style={styles.sectionTitle}>EMERGENCY PROTOCOLS</Text>
 
-        <View style={styles.panicCard}>
-          <View style={styles.panicHeader}>
-            <View style={[styles.settingIcon, { backgroundColor: "#fee2e2" }]}>
-              <Ionicons name="megaphone" size={24} color="#ef4444" />
-            </View>
-            <Text style={styles.panicTitle}>Panic Button</Text>
-          </View>
-          <Text style={styles.panicDescription}>
-            Define actions to take when the panic button is triggered from the
-            quick settings or lock screen gesture.
-          </Text>
-
-          <View style={styles.protocolItem}>
-            <Text style={styles.protocolLabel}>Erase All Metadata</Text>
-            <ToggleSwitch
-              value={eraseMetadata}
-              onValueChange={setEraseMetadata}
-            />
-          </View>
-
-          <View style={styles.protocolItem}>
-            <Text style={styles.protocolLabel}>Kill Active Sessions</Text>
-            <ToggleSwitch
-              value={killSessions}
-              onValueChange={setKillSessions}
-            />
-          </View>
-
-          <View style={styles.protocolItem}>
-            <Text style={styles.protocolLabel}>Alert Trusted Contacts</Text>
-            <ToggleSwitch
-              value={alertContacts}
-              onValueChange={setAlertContacts}
-            />
-          </View>
-        </View>
 
         {/* Wipe Data */}
         <TouchableOpacity
@@ -322,46 +363,7 @@ const styles = StyleSheet.create({
     lineHeight: 19,
     fontWeight: "500",
   },
-  panicCard: {
-    backgroundColor: "#ffffff",
-    borderRadius: 16,
-    padding: 20,
-    marginHorizontal: 20,
-    marginBottom: 24,
-    borderWidth: 1,
-    borderColor: "#fee2e2",
-  },
-  panicHeader: {
-    flexDirection: "row",
-    alignItems: "center",
-    marginBottom: 12,
-    gap: 12,
-  },
-  panicTitle: {
-    fontSize: 18,
-    fontWeight: "800",
-    color: "#111827",
-  },
-  panicDescription: {
-    fontSize: 13,
-    color: "#6b7280",
-    lineHeight: 19,
-    marginBottom: 20,
-    fontWeight: "500",
-  },
-  protocolItem: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    paddingVertical: 12,
-    borderTopWidth: 1,
-    borderColor: "#f3f4f6",
-  },
-  protocolLabel: {
-    fontSize: 14,
-    fontWeight: "600",
-    color: "#374151",
-  },
+
   wipeButton: {
     flexDirection: "row",
     backgroundColor: "#ef4444",

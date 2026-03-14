@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState, useCallback } from "react";
 import {
   View,
   Text,
@@ -7,71 +7,160 @@ import {
   StatusBar,
   ScrollView,
   Platform,
+  Alert,
+  ActivityIndicator,
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
+import { useFocusEffect } from "@react-navigation/native";
+import EnhancedStorageService from "../utils/storageEnhanced";
+import { getVaultMedia } from "../utils/mediaCache";
+import chatListService from "../utils/chatListService";
+import * as ScreenCapture from "expo-screen-capture";
 
 const VaultScreen = ({ navigation }) => {
+  ScreenCapture.usePreventScreenCapture();
+  const [loading, setLoading] = useState(true);
+  const [stats, setStats] = useState({
+    photos: 0,
+    videos: 0,
+    chats: 0,
+    files: 0,
+    totalSize: "0 B"
+  });
+  const [activities, setActivities] = useState([]);
+
+  const loadData = useCallback(async () => {
+    try {
+      setLoading(true);
+      const media = await getVaultMedia();
+      const vaultedGroups = await EnhancedStorageService.getVaultedGroups();
+      const vaultedDirect = await chatListService.getVaultedChats();
+      const allVaultedChats = [...vaultedGroups, ...vaultedDirect];
+
+      const totalMediaCount = media.photos.length + media.videos.length + media.files.length;
+      let totalSizeBytes = 0;
+      [...media.photos, ...media.videos, ...media.files].forEach(item => {
+        totalSizeBytes += (item.size || 0);
+      });
+
+      const formatSize = (bytes) => {
+        if (bytes === 0) return '0 B';
+        const k = 1024;
+        const sizes = ['B', 'KB', 'MB', 'GB'];
+        const i = Math.floor(Math.log(bytes) / Math.log(k));
+        return parseFloat((bytes / Math.pow(k, i)).toFixed(2)) + ' ' + sizes[i];
+      };
+
+      setStats({
+        photos: media.photos.length,
+        videos: media.videos.length,
+        chats: allVaultedChats.length,
+        files: media.files.length,
+        totalSize: formatSize(totalSizeBytes),
+        totalAssets: totalMediaCount + allVaultedChats.length
+      });
+
+      // Simple activity logic: show last 3 items
+      const allItems = [
+        ...media.photos.map(p => ({ ...p, type: 'photo', icon: 'image' })),
+        ...media.videos.map(v => ({ ...v, type: 'video', icon: 'videocam' })),
+        ...allVaultedChats.map(c => ({ ...c, type: 'chat', icon: 'chatbubbles', name: c.name }))
+      ].sort((a, b) => (b.atime || b.vaultedAt) - (a.atime || b.vaultedAt));
+
+      setActivities(allItems.slice(0, 3).map(item => ({
+        id: item.name || item.id,
+        title: item.type === 'chat' ? `Vaulted Chat: ${item.name}` : `New ${item.type} added`,
+        subtitle: `${item.type.charAt(0).toUpperCase() + item.type.slice(1)} • Secured`,
+        icon: item.icon,
+        iconColor: "#10b981"
+      })));
+
+    } catch (error) {
+      console.error("[VaultScreen] Load error:", error);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useFocusEffect(
+    useCallback(() => {
+      loadData();
+    }, [loadData])
+  );
+
+  const handleWipeAll = () => {
+    Alert.alert(
+      "EXTREME CAUTION",
+      "This will permanently delete ALL your chats, media, identity and password. The app will restart to factory settings. This cannot be undone.",
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "WIPE EVERYTHING",
+          style: "destructive",
+          onPress: async () => {
+            const success = await EnhancedStorageService.wipeAllData();
+            if (success) {
+              Alert.alert("Success", "All data has been wiped. Restarting app...");
+              // In Expo/React Native, we usually navigate to the starting screen
+              // or force a reload. For now, let's go back to splash/setup.
+              navigation.reset({
+                index: 0,
+                routes: [{ name: "Splash" }],
+              });
+            } else {
+              Alert.alert("Error", "Failed to wipe some data. Please reinstall the app for a clean start.");
+            }
+          }
+        }
+      ]
+    );
+  };
+
   const categories = [
     {
-      id: "1",
+      id: "photos",
       name: "Photos",
       icon: "images",
       iconBg: "#dbeafe",
       iconColor: "#2563eb",
-      count: 1248,
-      timeLeft: "12 days left",
-      warning: false,
+      count: stats.photos,
+      timeLeft: stats.photos > 0 ? "Protected" : "Empty",
     },
     {
-      id: "2",
+      id: "videos",
       name: "Videos",
       icon: "videocam",
       iconBg: "#fce7f3",
       iconColor: "#db2777",
-      count: 86,
-      timeLeft: "8 days left",
-      warning: true,
+      count: stats.videos,
+      timeLeft: stats.videos > 0 ? "Protected" : "Empty",
     },
     {
-      id: "3",
+      id: "chats",
       name: "Chats",
       icon: "chatbubbles",
       iconBg: "#fef3c7",
       iconColor: "#d97706",
-      count: 2456,
-      timeLeft: "48 hours",
-      warning: true,
+      count: stats.chats,
+      timeLeft: stats.chats > 0 ? "Protected" : "Empty",
     },
     {
-      id: "4",
+      id: "files",
       name: "Files",
       icon: "document-text",
       iconBg: "#d1fae5",
       iconColor: "#059669",
-      count: 342,
-      timeLeft: "15 days left",
-      warning: false,
+      count: stats.files,
+      timeLeft: stats.files > 0 ? "Protected" : "Empty",
     },
   ];
 
-  const recentActivity = [
-    {
-      id: "1",
-      type: "add",
-      title: "New item added",
-      subtitle: "Encrypted image • 2m ago",
-      icon: "checkmark-circle",
-      iconColor: "#10b981",
-    },
-    {
-      id: "2",
-      type: "purge",
-      title: "Auto-purge completed",
-      subtitle: "12 Cached Files • 1h ago",
-      icon: "trash",
-      iconColor: "#ef4444",
-    },
-  ];
+  const handleCategoryPress = (category) => {
+    navigation.navigate("VaultCategory", {
+      categoryType: category.id,
+      categoryName: category.name
+    });
+  };
 
   return (
     <View style={styles.container}>
@@ -112,7 +201,7 @@ const VaultScreen = ({ navigation }) => {
             <View style={styles.statIcon}>
               <Ionicons name="shield-checkmark" size={24} color="#2563eb" />
             </View>
-            <Text style={styles.statValue}>1,248</Text>
+            <Text style={styles.statValue}>{stats.totalAssets || 0}</Text>
             <Text style={styles.statLabel}>Total Assets</Text>
           </View>
 
@@ -120,8 +209,8 @@ const VaultScreen = ({ navigation }) => {
             <View style={[styles.statIcon, { backgroundColor: "#fef3c7" }]}>
               <Ionicons name="cloud-upload" size={24} color="#d97706" />
             </View>
-            <Text style={styles.statValue}>4.2 GB</Text>
-            <Text style={styles.statLabel}>Storage</Text>
+            <Text style={styles.statValue}>{stats.totalSize}</Text>
+            <Text style={styles.statLabel}>Storage Used</Text>
             <View style={styles.storageBar}>
               <View style={styles.storageBarFill} />
             </View>
@@ -131,9 +220,6 @@ const VaultScreen = ({ navigation }) => {
         {/* Protected Categories */}
         <View style={styles.sectionHeader}>
           <Text style={styles.sectionTitle}>PROTECTED CATEGORIES</Text>
-          <TouchableOpacity activeOpacity={0.7}>
-            <Text style={styles.editButton}>Edit</Text>
-          </TouchableOpacity>
         </View>
 
         <View style={styles.categoriesGrid}>
@@ -142,6 +228,7 @@ const VaultScreen = ({ navigation }) => {
               key={category.id}
               style={styles.categoryCard}
               activeOpacity={0.8}
+              onPress={() => handleCategoryPress(category)}
             >
               <View
                 style={[
@@ -158,17 +245,12 @@ const VaultScreen = ({ navigation }) => {
               <Text style={styles.categoryName}>{category.name}</Text>
               <View style={styles.categoryInfo}>
                 <Ionicons
-                  name={category.warning ? "warning" : "time-outline"}
+                  name="shield-checkmark"
                   size={14}
-                  color={category.warning ? "#f59e0b" : "#2563eb"}
+                  color="#2563eb"
                 />
-                <Text
-                  style={[
-                    styles.categoryTime,
-                    category.warning && styles.categoryTimeWarning,
-                  ]}
-                >
-                  {category.timeLeft}
+                <Text style={styles.categoryTime}>
+                  {category.count} items
                 </Text>
               </View>
             </TouchableOpacity>
@@ -178,37 +260,44 @@ const VaultScreen = ({ navigation }) => {
         {/* Recent Activity */}
         <Text style={styles.sectionTitle}>RECENT ACTIVITY</Text>
 
-        {recentActivity.map((activity) => (
-          <TouchableOpacity
-            key={activity.id}
-            style={styles.activityItem}
-            activeOpacity={0.7}
-          >
-            <View
-              style={[
-                styles.activityIcon,
-                {
-                  backgroundColor:
-                    activity.type === "add" ? "#f0fdf4" : "#fef2f2",
-                },
-              ]}
+        {activities.length === 0 ? (
+          <View style={styles.emptyActivity}>
+            <Text style={styles.emptyActivityText}>No recent activity</Text>
+          </View>
+        ) : (
+          activities.map((activity) => (
+            <TouchableOpacity
+              key={activity.id}
+              style={styles.activityItem}
+              activeOpacity={0.7}
             >
-              <Ionicons
-                name={activity.icon}
-                size={20}
-                color={activity.iconColor}
-              />
-            </View>
-            <View style={styles.activityContent}>
-              <Text style={styles.activityTitle}>{activity.title}</Text>
-              <Text style={styles.activitySubtitle}>{activity.subtitle}</Text>
-            </View>
-            <Ionicons name="chevron-forward" size={20} color="#d1d5db" />
-          </TouchableOpacity>
-        ))}
+              <View
+                style={[
+                  styles.activityIcon,
+                  { backgroundColor: "#f0fdf4" },
+                ]}
+              >
+                <Ionicons
+                  name={activity.icon}
+                  size={20}
+                  color={activity.iconColor}
+                />
+              </View>
+              <View style={styles.activityContent}>
+                <Text style={styles.activityTitle}>{activity.title}</Text>
+                <Text style={styles.activitySubtitle}>{activity.subtitle}</Text>
+              </View>
+              <Ionicons name="chevron-forward" size={20} color="#d1d5db" />
+            </TouchableOpacity>
+          ))
+        )}
 
         {/* Wipe Data Button */}
-        <TouchableOpacity style={styles.wipeButton} activeOpacity={0.85}>
+        <TouchableOpacity
+          style={styles.wipeButton}
+          activeOpacity={0.85}
+          onPress={handleWipeAll}
+        >
           <Ionicons name="flash" size={20} color="#ffffff" />
           <Text style={styles.wipeButtonText}>WIPE ALL DATA</Text>
         </TouchableOpacity>
@@ -265,6 +354,7 @@ const styles = StyleSheet.create({
   scrollContent: {
     paddingHorizontal: 20,
     paddingVertical: 20,
+    paddingBottom: 120,
   },
   pageTitle: {
     fontSize: 32,
@@ -408,6 +498,20 @@ const styles = StyleSheet.create({
     fontSize: 13,
     color: "#6b7280",
     fontWeight: "500",
+  },
+  emptyActivity: {
+    padding: 24,
+    alignItems: 'center',
+    backgroundColor: '#ffffff',
+    borderRadius: 14,
+    borderWidth: 1,
+    borderColor: '#e5e7eb',
+    marginBottom: 20
+  },
+  emptyActivityText: {
+    color: '#9ca3af',
+    fontSize: 14,
+    fontWeight: '500'
   },
   wipeButton: {
     flexDirection: "row",

@@ -9,6 +9,7 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import EnhancedStorageService from "../utils/storageEnhanced";
+import connectionManager from "../utils/connectionManager";
 
 /**
  * GroupItem - Rendered in FlatList for group list
@@ -21,13 +22,25 @@ import EnhancedStorageService from "../utils/storageEnhanced";
  * - Modern styling with shadows
  */
 
-const GroupItem = ({ group, unreadCount = 0, onPress, onLongPress }) => {
+const GroupItem = ({ group, unreadCount = 0, onPress, onLongPress, onAvatarPress }) => {
   const initials = EnhancedStorageService.getGroupInitials(group.name);
   const avatarColor =
     group.color || EnhancedStorageService.getAvatarColor(group.id);
   const timeAgo = group.lastMessageTime
     ? EnhancedStorageService.getTimeAgo(group.lastMessageTime)
     : "now";
+
+  const resolveAvatarUri = (avatar) => {
+    if (!avatar) return null;
+    if (typeof avatar !== "string") return null;
+    if (avatar.startsWith("file://")) return avatar;
+    if (avatar.startsWith("http://") || avatar.startsWith("https://")) return avatar;
+    // Server returns path-only URLs like /uploads/...
+    if (avatar.startsWith("/")) return `${connectionManager.getServerUrl()}${avatar}`;
+    return avatar;
+  };
+
+  const avatarUri = resolveAvatarUri(group.avatar);
 
   return (
     <TouchableOpacity
@@ -37,7 +50,9 @@ const GroupItem = ({ group, unreadCount = 0, onPress, onLongPress }) => {
       activeOpacity={0.7}
     >
       {/* Avatar */}
-      <View
+      <TouchableOpacity
+        onPress={onAvatarPress}
+        activeOpacity={0.8}
         style={[
           styles.avatar,
           {
@@ -45,12 +60,12 @@ const GroupItem = ({ group, unreadCount = 0, onPress, onLongPress }) => {
           },
         ]}
       >
-        {group.avatar ? (
-          <Image source={{ uri: group.avatar }} style={styles.avatarImage} />
+        {avatarUri ? (
+          <Image source={{ uri: avatarUri }} style={styles.avatarImage} />
         ) : (
           <Text style={styles.avatarText}>{initials}</Text>
         )}
-      </View>
+      </TouchableOpacity>
 
       {/* Group Info */}
       <View style={styles.infoContainer}>

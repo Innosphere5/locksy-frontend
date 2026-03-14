@@ -15,10 +15,12 @@ import { Ionicons } from "@expo/vector-icons";
 import * as SecureStore from "expo-secure-store";
 import { useFocusEffect } from "@react-navigation/native";
 import chatListService from "../utils/chatListService";
+import EnhancedStorageService from "../utils/storageEnhanced";
+import connectionManager from "../utils/connectionManager";
 
 const ChatListScreen = ({ navigation }) => {
   const [searchQuery, setSearchQuery] = useState("");
-  const [stealthMode, setStealthMode] = useState(true);
+  const [stealthMode, setStealthMode] = useState(false);
   const [headerAvatar, setHeaderAvatar] = useState(null);
   const [chats, setChats] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -33,14 +35,48 @@ const ChatListScreen = ({ navigation }) => {
       }
     };
     loadAvatar();
+
+    const unsubWipe = connectionManager.on("wipe_data", () => {
+      console.log("[ChatListScreen] 🧹 Received wipe_data request. Clearing chats.");
+      setChats([]);
+    });
+
+    return () => {
+      unsubWipe();
+    };
   }, []);
 
   // Load chats when screen comes into focus
   useFocusEffect(
     useCallback(() => {
       loadChats();
+      loadStealthSettings();
     }, []),
   );
+
+  const loadStealthSettings = async () => {
+    const settings = await EnhancedStorageService.getPrivacySettings();
+    setStealthMode(settings.invisibleMode || false);
+  };
+
+  const handleToggleStealth = async () => {
+    const newValue = !stealthMode;
+    setStealthMode(newValue);
+    await EnhancedStorageService.updatePrivacySettings({ invisibleMode: newValue });
+
+    // Attempt rapid reconnection to apply invisible state on server side
+    try {
+      const phone = connectionManager.getPhoneNumber();
+      if (phone) {
+        connectionManager.disconnect();
+        setTimeout(() => {
+          connectionManager.initialize(phone);
+        }, 500);
+      }
+    } catch (e) {
+      console.warn("Could not reconnect immediately", e);
+    }
+  };
 
   const loadChats = async () => {
     try {
@@ -70,7 +106,8 @@ const ChatListScreen = ({ navigation }) => {
           style: "destructive",
           onPress: async () => {
             try {
-              await chatListService.removeChatContact(chatId);
+              // Move to vault instead of permanent deletion
+              await chatListService.vaultChat(chatId);
               loadChats(); // Refresh the list
             } catch (error) {
               console.error("Error deleting chat:", error);
@@ -206,7 +243,7 @@ const ChatListScreen = ({ navigation }) => {
           </View>
           <TouchableOpacity
             style={[styles.toggle, stealthMode && styles.toggleActive]}
-            onPress={() => setStealthMode(!stealthMode)}
+            onPress={handleToggleStealth}
             activeOpacity={0.8}
           >
             <View
@@ -388,6 +425,7 @@ const styles = StyleSheet.create({
   },
   chatList: {
     paddingHorizontal: 20,
+    paddingBottom: 110,
   },
   emptyListContent: {
     flexGrow: 1,

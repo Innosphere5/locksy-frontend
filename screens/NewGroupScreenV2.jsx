@@ -13,14 +13,17 @@ import {
   ActivityIndicator,
   FlatList,
   Animated,
-  SafeAreaView,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context"; // ✅ Fix 1: import from safe-area-context
 import { Ionicons } from "@expo/vector-icons";
 import * as Contacts from "expo-contacts";
 import * as ImagePicker from "expo-image-picker";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import EnhancedStorageService from "../utils/storageEnhanced";
 import { useChat } from "../context/ChatContext";
+import connectionManager from "../utils/connectionManager";
+import * as SecureStore from "expo-secure-store";
+import * as FileSystem from "expo-file-system/legacy";
 
 /**
  * NewGroupScreenV2 - WhatsApp-style group creation
@@ -150,12 +153,19 @@ const NewGroupScreenV2 = ({ navigation }) => {
         prev.filter((m) => m.phoneNumber !== contact.firstPhone),
       );
     } else {
+      // Enforce member limit (4 others + creator = 5)
+      if (selectedMembers.length >= 4) {
+        Alert.alert("Limit Reached", "A group can have a maximum of 5 members.");
+        return;
+      }
+
       setSelectedMembers((prev) => [
         ...prev,
         {
           name: contact.name,
           phoneNumber: contact.firstPhone,
           contactId: contact.id,
+          status: 'pending', // Initial invitation status
         },
       ]);
     }
@@ -164,15 +174,26 @@ const NewGroupScreenV2 = ({ navigation }) => {
   // Pick group image
   const handlePickImage = async () => {
     try {
+      // Request media library permissions first
+      const { status } =
+        await ImagePicker.requestMediaLibraryPermissionsAsync();
+      if (status !== "granted") {
+        Alert.alert(
+          "Permission Required",
+          "Please allow access to your photo library.",
+        );
+        return;
+      }
+
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: [ImagePicker.MediaType.Image],
+        mediaTypes: ["images"], // ✅ Fix 2: correct API
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.8,
       });
 
       if (!result.canceled) {
-        setGroupImage(result.assets[0].uri);
+        setGroupImage(result.assets[0].uri); // ✅ Fix 2: correct assets API
       }
     } catch (error) {
       console.error("[NewGroupV2] Image picker error:", error);
@@ -201,29 +222,67 @@ const NewGroupScreenV2 = ({ navigation }) => {
     setIsCreating(true);
 
     try {
-      // Create group with phone numbers
+      // 1. Get user's nickname from SecureStore
+      const nickname = await SecureStore.getItemAsync("locksy_nickname") || "Admin";
+
+      // 2. Upload group image if exists
+      let avatarUrl = null;
+      if (groupImage) {
+        try {
+          console.log("[NewGroupV2] 📤 Uploading group logo...");
+          const serverUrl = connectionManager.getServerUrl();
+          const uploadResponse = await FileSystem.uploadAsync(
+            `${serverUrl}/upload`,
+            groupImage,
+            {
+              fieldName: 'file',
+              httpMethod: 'POST',
+              uploadType: FileSystem.FileSystemUploadType.MULTIPART,
+            }
+          );
+
+          if (uploadResponse.status === 200) {
+            const result = JSON.parse(uploadResponse.body);
+            avatarUrl = result.url;
+            console.log("[NewGroupV2] ✅ Group logo uploaded:", avatarUrl);
+          } else {
+            console.warn("[NewGroupV2] Upload failed:", uploadResponse.status);
+          }
+        } catch (uploadErr) {
+          console.error("[NewGroupV2] Logo upload error:", uploadErr);
+        }
+      }
+
+      const normalizedUserPhone = normalizePhoneNumber(userPhoneNumber);
       const newGroupData = {
         name: groupName.trim(),
         description: description.trim() || null,
-        avatar: groupImage || null,
-        adminPhone: userPhoneNumber,
+        avatar: avatarUrl || null, // Use the uploaded URL or null
+        adminPhone: normalizedUserPhone,
         members: [
           {
-            name: "You",
-            phoneNumber: userPhoneNumber,
+            name: nickname, // Use real nickname
+            phoneNumber: normalizedUserPhone,
             isAdmin: true,
+            status: 'accepted',
           },
           ...selectedMembers,
         ],
         createdAt: new Date().getTime(),
-        createdBy: userPhoneNumber,
+        createdBy: normalizedUserPhone,
       };
 
       // Save to local storage
       const savedGroup = await EnhancedStorageService.saveGroup(newGroupData);
 
-      // Broadcast to all members via socket (handled by socket server)
-      // Each member's app will sync and download this group when they check contacts
+      // Broadcast to all members via socket
+      try {
+        await connectionManager.createGroup(savedGroup);
+        console.log("[NewGroupV2] Group broadcasted to members");
+      } catch (syncError) {
+        console.warn("[NewGroupV2] Could not broadcast group (might be offline):", syncError);
+        // We still continue since it's saved locally
+      }
 
       Alert.alert(
         "Success",
@@ -527,7 +586,7 @@ const NewGroupScreenV2 = ({ navigation }) => {
           style={[
             styles.createButton,
             (!groupName.trim() || selectedMembers.length === 0 || isCreating) &&
-              styles.createButtonDisabled,
+            styles.createButtonDisabled,
           ]}
           onPress={handleCreateGroup}
           disabled={

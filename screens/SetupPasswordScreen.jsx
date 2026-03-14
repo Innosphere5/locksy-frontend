@@ -17,10 +17,14 @@ import { Ionicons } from "@expo/vector-icons";
 import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as LocalAuthentication from 'expo-local-authentication';
+import EnhancedStorageService from "../utils/storageEnhanced";
 
 const STORAGE_KEYS = {
   PASSWORD_HASH: "locksy_password_hash",
   PASSWORD_SALT: "locksy_password_salt",
+  FAILED_ATTEMPTS: "locksy_failed_password_attempts",
+  LOCKOUT_UNTIL: "locksy_lockout_until",
 };
 
 const SetupPasswordScreen = ({ navigation }) => {
@@ -36,6 +40,10 @@ const SetupPasswordScreen = ({ navigation }) => {
   const [focusedInput, setFocusedInput] = useState(null);
   const [error, setError] = useState("");
   const [isProcessing, setIsProcessing] = useState(false);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockoutTimer, setLockoutTimer] = useState(0);
+  const [appLockEnabled, setAppLockEnabled] = useState(false);
+  const [failedLoginProtectionEnabled, setFailedLoginProtectionEnabled] = useState(true);
 
   // Refs
   const shakeAnimation = useRef(new Animated.Value(0)).current;
@@ -67,7 +75,122 @@ const SetupPasswordScreen = ({ navigation }) => {
   // Check if password exists on mount
   useEffect(() => {
     checkPasswordExists();
+    checkLockoutState();
+    loadPrivacySettings();
   }, []);
+
+  const loadPrivacySettings = async () => {
+    try {
+      const settings = await EnhancedStorageService.getPrivacySettings();
+      setFailedLoginProtectionEnabled(settings.failedLoginProtection ?? true);
+      
+      if (settings.appLock) {
+        setAppLockEnabled(true);
+        if (mode === "login" || !mode) { // If mode is already known or checking
+           const hasHardware = await LocalAuthentication.hasHardwareAsync();
+           const isEnrolled = await LocalAuthentication.isEnrolledAsync();
+           if (hasHardware && isEnrolled) {
+             handleBiometricAuth();
+           }
+        }
+      }
+    } catch (e) {
+      console.warn("Error loading privacy settings in lock screen", e);
+    }
+  };
+
+  const checkAppLock = async () => {
+     // Re-using logic in loadPrivacySettings
+     await loadPrivacySettings();
+  };
+
+  const handleBiometricAuth = async () => {
+    if (lockoutTimer > 0) {
+      const minutes = Math.floor(lockoutTimer / 60);
+      const seconds = lockoutTimer % 60;
+      Alert.alert("Locked Out", `Please try again in ${minutes}:${seconds.toString().padStart(2, "0")}.`);
+      return;
+    }
+
+    try {
+      const result = await LocalAuthentication.authenticateAsync({
+        promptMessage: 'Unlock Locksy',
+        fallbackLabel: 'Use Password',
+        disableDeviceFallback: false,
+      });
+
+      if (result.success) {
+        await resetLockout();
+        try {
+          let storedNickname = await SecureStore.getItemAsync("locksy_nickname");
+          if (!storedNickname) storedNickname = await AsyncStorage.getItem("locksy_nickname");
+          
+          let storedCid = await SecureStore.getItemAsync("locksy_client_id");
+          if (!storedCid) storedCid = await AsyncStorage.getItem("locksy_client_id");
+
+          if (storedNickname || storedCid) {
+            await routeToNextScreen();
+          } else {
+            navigation.navigate("Identity");
+          }
+        } catch (e) {
+          console.warn("Error checking identity:", e);
+          navigation.navigate("Identity");
+        }
+      }
+    } catch (error) {
+      console.warn("Biometric auth error", error);
+    }
+  };
+
+  const checkLockoutState = async () => {
+    try {
+      const attemptsStr = await AsyncStorage.getItem(STORAGE_KEYS.FAILED_ATTEMPTS);
+      if (attemptsStr) setFailedAttempts(parseInt(attemptsStr, 10));
+
+      const lockoutStr = await AsyncStorage.getItem(STORAGE_KEYS.LOCKOUT_UNTIL);
+      if (lockoutStr) {
+        const lockoutTime = parseInt(lockoutStr, 10);
+        const now = Date.now();
+        if (lockoutTime > now) {
+          setLockoutTimer(Math.ceil((lockoutTime - now) / 1000));
+        } else {
+          await resetLockout();
+        }
+      }
+    } catch (e) {
+      console.warn("Error reading lockout state", e);
+    }
+  };
+
+  useEffect(() => {
+    let interval;
+    if (lockoutTimer > 0) {
+      interval = setInterval(() => {
+        setLockoutTimer((prev) => {
+          if (prev <= 1) {
+            clearInterval(interval);
+            resetLockout();
+            return 0;
+          }
+          return prev - 1;
+        });
+      }, 1000);
+    }
+    return () => clearInterval(interval);
+  }, [lockoutTimer]);
+
+  const resetLockout = async () => {
+    try {
+      setFailedAttempts(0);
+      setLockoutTimer(0);
+      await AsyncStorage.removeItem(STORAGE_KEYS.FAILED_ATTEMPTS);
+      await AsyncStorage.removeItem(STORAGE_KEYS.LOCKOUT_UNTIL);
+      setError("");
+    } catch (e) {
+      console.warn("Error resetting lockout state", e);
+    }
+  };
 
   const checkPasswordExists = async () => {
     try {
@@ -162,6 +285,13 @@ const SetupPasswordScreen = ({ navigation }) => {
 
   // Handle login
   const handleLogin = async () => {
+    if (lockoutTimer > 0) {
+      const minutes = Math.floor(lockoutTimer / 60);
+      const seconds = lockoutTimer % 60;
+      Alert.alert("Locked Out", `Please try again in ${minutes}:${seconds.toString().padStart(2, "0")}.`);
+      return;
+    }
+
     if (!isLoginFormValid) {
       triggerShakeAnimation();
       setError("Please enter your password");
@@ -191,11 +321,16 @@ const SetupPasswordScreen = ({ navigation }) => {
       if (enteredHash === storedHash) {
         // Clear password
         setLoginPassword("");
+        await resetLockout();
         // If identity already created, skip Identity screen
         try {
-          const storedNickname =
+          let storedNickname =
             await SecureStore.getItemAsync("locksy_nickname");
-          const storedCid = await SecureStore.getItemAsync("locksy_client_id");
+          if (!storedNickname) storedNickname = await AsyncStorage.getItem("locksy_nickname");
+
+          let storedCid = await SecureStore.getItemAsync("locksy_client_id");
+          if (!storedCid) storedCid = await AsyncStorage.getItem("locksy_client_id");
+
           if (storedNickname || storedCid) {
             // Route by phone setup status
             await routeToNextScreen();
@@ -208,7 +343,48 @@ const SetupPasswordScreen = ({ navigation }) => {
         }
       } else {
         triggerShakeAnimation();
-        setError("Incorrect password. Please try again.");
+
+        const newAttempts = failedAttempts + 1;
+        setFailedAttempts(newAttempts);
+        await AsyncStorage.setItem(STORAGE_KEYS.FAILED_ATTEMPTS, newAttempts.toString());
+
+        if (failedLoginProtectionEnabled) {
+          if (newAttempts >= 5) {
+            Alert.alert(
+              "Security Alert", 
+              "5 failed attempts reached. To protect your data, all local content has been wiped. Please setup a new password.",
+              [{ 
+                text: "OK", 
+                onPress: async () => {
+                  await EnhancedStorageService.wipeAllData();
+                  setMode("create");
+                  setLoginPassword("");
+                  setFailedAttempts(0);
+                  setError("");
+                  navigation.reset({
+                    index: 0,
+                    routes: [{ name: "Splash" }],
+                  });
+                } 
+              }]
+            );
+            return;
+          }
+          
+          setError(`Incorrect password. ${5 - newAttempts} attempts remaining.`);
+        } else {
+          // Feature disabled: Just show simple error
+          setError("Incorrect password. Please try again.");
+          
+          // Still implement a basic safety lockout (optional but recommended)
+          if (newAttempts >= 5) {
+            const lockoutTime = Date.now() + 5 * 60 * 1000; // 5 minutes
+            await AsyncStorage.setItem(STORAGE_KEYS.LOCKOUT_UNTIL, lockoutTime.toString());
+            setLockoutTimer(5 * 60);
+            setError("Password limit reached. Please try again after 5 minutes.");
+            Alert.alert("Password Limit Reached", "Too many failed attempts. Please try again after 5 minutes.");
+          }
+        }
         setLoginPassword("");
       }
     } catch (error) {
@@ -365,8 +541,8 @@ const SetupPasswordScreen = ({ navigation }) => {
             styles.inputWrapper,
             focusedInput === "confirm" && styles.inputWrapperFocused,
             confirmPassword.length > 0 &&
-              !passwordsMatch &&
-              styles.inputWrapperError,
+            !passwordsMatch &&
+            styles.inputWrapperError,
           ]}
           onStartShouldSetResponder={() => true}
           onResponderGrant={() => confirmPasswordRef.current?.focus()}
@@ -584,22 +760,42 @@ const SetupPasswordScreen = ({ navigation }) => {
         <TouchableOpacity
           style={[
             styles.createButton,
-            (!isLoginFormValid || isProcessing) && styles.createButtonDisabled,
+            (!isLoginFormValid || isProcessing || lockoutTimer > 0) && styles.createButtonDisabled,
           ]}
           onPress={handleLogin}
-          disabled={!isLoginFormValid || isProcessing}
+          disabled={!isLoginFormValid || isProcessing || lockoutTimer > 0}
           activeOpacity={0.85}
         >
           {isProcessing ? (
             <ActivityIndicator size="small" color="#ffffff" />
           ) : (
             <>
-              <Text style={styles.createButtonText}>Unlock</Text>
-              <Ionicons name="lock-open-outline" size={20} color="#ffffff" />
+              <Text style={styles.createButtonText}>
+                {lockoutTimer > 0
+                  ? `Try again in ${Math.floor(lockoutTimer / 60)}:${(lockoutTimer % 60).toString().padStart(2, "0")}`
+                  : "Unlock"}
+              </Text>
+              {lockoutTimer === 0 && <Ionicons name="lock-open-outline" size={20} color="#ffffff" />}
             </>
           )}
         </TouchableOpacity>
       </Animated.View>
+
+      {appLockEnabled && (
+        <TouchableOpacity
+          style={[
+            styles.createButton,
+            { backgroundColor: "#f3f4f6", marginTop: 16 },
+            (isProcessing || lockoutTimer > 0) && styles.createButtonDisabled
+          ]}
+          onPress={handleBiometricAuth}
+          disabled={isProcessing || lockoutTimer > 0}
+          activeOpacity={0.85}
+        >
+          <Text style={[styles.createButtonText, { color: "#374151" }]}>Use Biometrics / Device PIN</Text>
+          <Ionicons name="finger-print" size={20} color="#374151" />
+        </TouchableOpacity>
+      )}
 
       {/* Forgot Password Link */}
       <TouchableOpacity

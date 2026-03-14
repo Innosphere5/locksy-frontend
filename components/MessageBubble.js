@@ -1,5 +1,5 @@
 import React from "react";
-import { View, Text, StyleSheet } from "react-native";
+import { View, Text, StyleSheet, TouchableOpacity, Alert } from "react-native";
 import EnhancedStorageService from "../utils/storageEnhanced";
 
 /**
@@ -19,14 +19,42 @@ const MessageBubble = ({
   showSenderName = false,
   index = 0,
   totalMessages = 1,
+  onResend,
+  onDelete,
 }) => {
   // Determine if this message is adjacent to same sender
   const isContinuous = false; // Can be enhanced with message list logic
 
   const timeString = EnhancedStorageService.getTimeString(message.createdAt);
 
+  const handleLongPress = () => {
+    const options = [];
+    const actions = [];
+
+    if (isOwn) {
+      if (message.isError && onResend) {
+        options.push({ text: "🔄 Resend", onPress: onResend });
+      }
+      if (onDelete) {
+        options.push({
+          text: "🗑️ Delete",
+          style: "destructive",
+          onPress: onDelete,
+        });
+      }
+    }
+
+    if (options.length === 0) return;
+
+    options.push({ text: "Cancel", style: "cancel" });
+
+    Alert.alert("Message Options", "Choose an action", options);
+  };
+
   return (
-    <View
+    <TouchableOpacity
+      activeOpacity={0.8}
+      onLongPress={handleLongPress}
       style={[
         styles.container,
         {
@@ -44,6 +72,8 @@ const MessageBubble = ({
             borderBottomLeftRadius: 18,
             borderBottomRightRadius: 18,
             marginTop: isContinuous ? 2 : 8,
+            borderWidth: message.isError ? 1 : 0,
+            borderColor: message.isError ? "#E74C3C" : "transparent",
           },
         ]}
       >
@@ -71,19 +101,24 @@ const MessageBubble = ({
           {message.text}
         </Text>
 
-        {/* Timestamp */}
-        <Text
-          style={[
-            styles.timestamp,
-            {
-              color: isOwn ? "rgba(255,255,255,0.7)" : "#95A5A6",
-            },
-          ]}
-        >
-          {timeString}
-        </Text>
+        {/* Timestamp & Status */}
+        <View style={styles.footerContainer}>
+          <Text
+            style={[
+              styles.timestamp,
+              {
+                color: isOwn ? "rgba(255,255,255,0.7)" : "#95A5A6",
+              },
+            ]}
+          >
+            {timeString}
+          </Text>
+          {isOwn && message.isError && (
+            <Text style={styles.errorText}> • Failed</Text>
+          )}
+        </View>
       </View>
-    </View>
+    </TouchableOpacity>
   );
 };
 
@@ -116,8 +151,17 @@ const styles = StyleSheet.create({
   },
   timestamp: {
     fontSize: 11,
-    marginTop: 4,
     fontWeight: "400",
+  },
+  footerContainer: {
+    flexDirection: "row",
+    alignItems: "center",
+    marginTop: 4,
+  },
+  errorText: {
+    fontSize: 11,
+    color: "#FFCDD2",
+    fontWeight: "500",
   },
 });
 

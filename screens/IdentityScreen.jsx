@@ -17,6 +17,7 @@ import * as ImagePicker from "expo-image-picker";
 import * as SecureStore from "expo-secure-store";
 import * as Crypto from "expo-crypto";
 import CryptoJS from "crypto-js";
+import * as FileSystem from 'expo-file-system/legacy';
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const IdentityScreen = ({ navigation, route }) => {
@@ -73,16 +74,20 @@ const IdentityScreen = ({ navigation, route }) => {
       }
 
       const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: [ImagePicker.MediaType.Image],
+        mediaTypes: ImagePicker.MediaTypeOptions.Images,
         allowsEditing: true,
         aspect: [1, 1],
         quality: 0.8,
       });
 
       // Support both legacy and new API shapes
-      const uri = result.assets?.[0]?.uri || result.uri;
-      if (!result.cancelled && uri) {
-        setAvatarUri(uri);
+      const sourceUri = result.assets?.[0]?.uri || result.uri;
+      if (!result.cancelled && sourceUri) {
+        // Move to permanent storage
+        const filename = `profile_${Date.now()}.jpg`;
+        const destUri = `${FileSystem.documentDirectory}${filename}`;
+        await FileSystem.copyAsync({ from: sourceUri, to: destUri });
+        setAvatarUri(destUri);
       }
     } catch (e) {
       console.warn("Image pick error", e);
@@ -95,11 +100,15 @@ const IdentityScreen = ({ navigation, route }) => {
     try {
       // Persist identity locally so future logins can skip this step
       await SecureStore.setItemAsync("locksy_nickname", nickname);
+      await AsyncStorage.setItem("locksy_nickname", nickname);
+
       if (avatarUri) {
         await SecureStore.setItemAsync("locksy_avatar_uri", avatarUri);
+        await AsyncStorage.setItem("locksy_avatar_uri", avatarUri);
       }
       // Store client id as well
       await SecureStore.setItemAsync("locksy_client_id", clientId);
+      await AsyncStorage.setItem("locksy_client_id", clientId);
 
       // If password was passed from Setup, encrypt it using CID and store backup
       const passwordPlain = route?.params?.passwordPlain;

@@ -9,6 +9,7 @@
  */
 
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { cacheMessageMedia } from "./mediaCache";
 
 const KEYS = {
   messages: (phoneNumber) => `messages:${phoneNumber}`,
@@ -51,16 +52,30 @@ class MessageService {
         },
       );
 
-      // Load existing messages
-      const raw = await AsyncStorage.getItem(KEYS.messages(contactPhone));
+      // Extract raw heavy base64 strings into physical on-device file blobs
+      const cachedMessage = await cacheMessageMedia(message);
+
+      // Load existing messages safely (purging 2MB+ crashed rows dynamically)
+      let raw = null;
+      try {
+        raw = await AsyncStorage.getItem(KEYS.messages(contactPhone));
+      } catch (e) {
+        console.warn("[MessageService] Corrupted DB Row detected, purging history:", e);
+        await AsyncStorage.removeItem(KEYS.messages(contactPhone));
+      }
       const messages = raw ? JSON.parse(raw) : [];
 
-      // Deduplicate by ID
-      const existingIndex = messages.findIndex((m) => m.id === message.id);
+      // Standardize timestamp and deduplicate by ID
+      const timestamp = cachedMessage.timestamp || cachedMessage.createdAt || Date.now();
+      const normalizedTimestamp = typeof timestamp === 'string' ? new Date(timestamp).getTime() : timestamp;
+
+      const finalMessage = { ...cachedMessage, timestamp: normalizedTimestamp };
+      const existingIndex = messages.findIndex((m) => m.id === finalMessage.id);
+
       if (existingIndex >= 0) {
-        messages[existingIndex] = { ...messages[existingIndex], ...message };
+        messages[existingIndex] = { ...messages[existingIndex], ...finalMessage };
       } else {
-        messages.push(message);
+        messages.push(finalMessage);
       }
 
       // Keep only last 500 messages
@@ -89,7 +104,13 @@ class MessageService {
    */
   async getMessages(phoneNumber, limit = 50) {
     try {
-      const raw = await AsyncStorage.getItem(KEYS.messages(phoneNumber));
+      let raw = null;
+      try {
+        raw = await AsyncStorage.getItem(KEYS.messages(phoneNumber));
+      } catch (e) {
+        console.warn("[MessageService] Corrupted DB Row detected, purging history:", e);
+        await AsyncStorage.removeItem(KEYS.messages(phoneNumber));
+      }
       if (!raw) return [];
       const all = JSON.parse(raw);
       return all.slice(-limit);
@@ -225,6 +246,26 @@ class MessageService {
       return true;
     } catch (err) {
       console.error("[MessageService] updateMessage error:", err);
+      return false;
+    }
+  }
+
+  /**
+   * Delete a message
+   */
+  async deleteMessage(phoneNumber, messageId) {
+    try {
+      const raw = await AsyncStorage.getItem(KEYS.messages(phoneNumber));
+      if (!raw) return false;
+      const messages = JSON.parse(raw);
+      const updatedMessages = messages.filter((m) => m.id !== messageId);
+      await AsyncStorage.setItem(
+        KEYS.messages(phoneNumber),
+        JSON.stringify(updatedMessages),
+      );
+      return true;
+    } catch (err) {
+      console.error("[MessageService] deleteMessage error:", err);
       return false;
     }
   }

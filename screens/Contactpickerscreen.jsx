@@ -16,7 +16,7 @@ import { useNavigation } from "@react-navigation/native";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import chatListService from "../utils/chatListService";
 
-const ContactPickerScreen = () => {
+const ContactPickerScreen = ({ route }) => {
   const navigation = useNavigation();
   const [contacts, setContacts] = useState([]);
   const [filteredContacts, setFilteredContacts] = useState([]);
@@ -105,11 +105,22 @@ const ContactPickerScreen = () => {
 
   // Handle contact selection - add to chat list and navigate to chat
   const handleSelectContact = async (contact) => {
+    const onSelectContacts = route?.params?.onSelectContacts;
     const phoneNumber = contact.phoneNumbers?.[0]?.number || "";
     const normalizedPhone = normalizePhoneNumber(phoneNumber);
 
     if (!normalizedPhone) {
       Alert.alert("Error", "Contact has no valid phone number");
+      return;
+    }
+
+    if (onSelectContacts) {
+      // Mode: Selection for external callback (e.g. GroupInfo)
+      onSelectContacts([{
+        name: contact.name,
+        phoneNumber: normalizedPhone
+      }]);
+      navigation.goBack();
       return;
     }
 

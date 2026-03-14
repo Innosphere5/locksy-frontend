@@ -61,7 +61,8 @@ class StorageService {
       const groupIndex = groups.findIndex((g) => g.id === groupId);
 
       if (groupIndex === -1) {
-        throw new Error("Group not found");
+        console.warn(`[StorageService] Group ${groupId} not found, couldn't update properties.`);
+        return null;
       }
 
       groups[groupIndex] = {
@@ -140,7 +141,7 @@ class StorageService {
         JSON.stringify(messages),
       );
 
-      // Update group's last message
+      // Update group's last message (fails softly if group doesn't exist yet)
       await this.updateGroup(groupId, {
         lastMessage: message.text.substring(0, 50),
         time: this.getTimeAgo(new Date()),

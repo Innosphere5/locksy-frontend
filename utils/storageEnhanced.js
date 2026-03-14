@@ -1,4 +1,8 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
+import * as FileSystem from "expo-file-system/legacy";
+import { cacheMessageMedia } from "./mediaCache";
+
 
 /**
  * Enhanced Storage Service for Group Chat
@@ -18,9 +22,11 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const STORAGE_KEYS = {
   GROUPS: "@locksy_groups",
+  VAULTED_GROUPS: "@locksy_vaulted_groups",
   MESSAGES_PREFIX: "@locksy_messages",
   UNREAD_PREFIX: "@locksy_unread",
   USER_PREFIX: "@locksy_user",
+  PRIVACY_SETTINGS: "@locksy_privacy_settings",
 };
 
 class EnhancedStorageService {
@@ -107,6 +113,55 @@ class EnhancedStorageService {
     return colors[hash % colors.length];
   }
 
+  // ============ PRIVACY SETTINGS ============
+
+  /**
+   * Get global privacy settings
+   * @returns {Promise<Object>}
+   */
+  static async getPrivacySettings() {
+    try {
+      const data = await AsyncStorage.getItem(STORAGE_KEYS.PRIVACY_SETTINGS);
+      return data ? JSON.parse(data) : {
+        invisibleMode: false,
+        appLock: false,
+        failedLoginProtection: true,
+        chatAutoClose: '5m', // 'immediate', '1m', '5m', '10m', 'never'
+        selfDestruct: 'none', // 'none', '1d', '7d', '30d'
+        lastBackgroundTime: null,
+        lastActiveTime: new Date().getTime(),
+      };
+    } catch (error) {
+      console.error("[StorageService] Get privacy settings error:", error);
+      return {
+        invisibleMode: false,
+        appLock: false,
+        failedLoginProtection: true,
+        chatAutoClose: '5m',
+        selfDestruct: 'none',
+        lastBackgroundTime: null,
+        lastActiveTime: new Date().getTime(),
+      };
+    }
+  }
+
+  /**
+   * Update global privacy settings
+   * @param {Object} updates
+   * @returns {Promise<boolean>}
+   */
+  static async updatePrivacySettings(updates) {
+    try {
+      const current = await this.getPrivacySettings();
+      const updated = { ...current, ...updates };
+      await AsyncStorage.setItem(STORAGE_KEYS.PRIVACY_SETTINGS, JSON.stringify(updated));
+      return true;
+    } catch (error) {
+      console.error("[StorageService] Update privacy settings error:", error);
+      return false;
+    }
+  }
+
   // ============ GROUPS ============
 
   /**
@@ -147,17 +202,25 @@ class EnhancedStorageService {
     try {
       const groups = await this.getGroups();
 
+      // Check for existing group (idempotency)
+      const existingIndex = groups.findIndex(g => g.id === (groupData.id || groupData.groupId));
+      if (existingIndex !== -1) {
+        console.log(`[EnhancedStorageService] Group ${groupData.id} already exists, skipping save`);
+        return groups[existingIndex];
+      }
+
       const newGroup = {
-        id: groupData.id || this.generateId(),
+        id: groupData.id || groupData.groupId || this.generateId(),
         name: groupData.name,
         description: groupData.description || "",
         members: groupData.members || [],
-        adminId: groupData.adminId,
+        adminPhone: groupData.adminPhone || null,
         createdAt: groupData.createdAt || new Date().getTime(),
-        lastMessage: null,
-        lastMessageTime: null,
+        lastMessage: groupData.lastMessage || null,
+        lastMessageTime: groupData.lastMessageTime || groupData.timestamp || null,
         avatar: groupData.avatar || null,
-        color: this.getAvatarColor(groupData.id || this.generateId()),
+        color: groupData.color || this.getAvatarColor(groupData.id || this.generateId()),
+        timestamp: groupData.timestamp || groupData.createdAt || new Date().getTime(),
       };
 
       groups.unshift(newGroup);
@@ -188,7 +251,8 @@ class EnhancedStorageService {
       const index = groups.findIndex((g) => g.id === groupId);
 
       if (index === -1) {
-        throw new Error("Group not found");
+        console.warn(`[EnhancedStorageService] Group ${groupId} not found, couldn't update.`);
+        return null;
       }
 
       groups[index] = {
@@ -206,7 +270,7 @@ class EnhancedStorageService {
   }
 
   /**
-   * Delete group
+   * Delete group (permanently)
    * @param {string} groupId
    * @returns {Promise<boolean>}
    */
@@ -216,6 +280,14 @@ class EnhancedStorageService {
       const filtered = groups.filter((g) => g.id !== groupId);
 
       await AsyncStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(filtered));
+
+      // Also check vaulted groups
+      const vaultedGroups = await this.getVaultedGroups();
+      const filteredVaulted = vaultedGroups.filter((g) => g.id !== groupId);
+      if (vaultedGroups.length !== filteredVaulted.length) {
+        await AsyncStorage.setItem(STORAGE_KEYS.VAULTED_GROUPS, JSON.stringify(filteredVaulted));
+      }
+
       await AsyncStorage.removeItem(
         `${STORAGE_KEYS.MESSAGES_PREFIX}_${groupId}`,
       );
@@ -225,6 +297,93 @@ class EnhancedStorageService {
     } catch (error) {
       console.error("[StorageService] Delete group error:", error);
       return false;
+    }
+  }
+
+  /**
+   * Move group to vault instead of deleting
+   * @param {string} groupId
+   * @returns {Promise<boolean>}
+   */
+  static async vaultGroup(groupId) {
+    try {
+      const groups = await this.getGroups();
+      const groupToVault = groups.find((g) => g.id === groupId);
+
+      if (!groupToVault) return false;
+
+      // Add to vaulted
+      const vaultedGroups = await this.getVaultedGroups();
+      if (!vaultedGroups.find(g => g.id === groupId)) {
+        vaultedGroups.unshift({
+          ...groupToVault,
+          vaultedAt: new Date().getTime()
+        });
+        await AsyncStorage.setItem(STORAGE_KEYS.VAULTED_GROUPS, JSON.stringify(vaultedGroups));
+      }
+
+      // Remove from active
+      const filtered = groups.filter((g) => g.id !== groupId);
+      await AsyncStorage.setItem(STORAGE_KEYS.GROUPS, JSON.stringify(filtered));
+
+      return true;
+    } catch (error) {
+      console.error("[StorageService] Vault group error:", error);
+      return false;
+    }
+  }
+
+  /**
+   * Get all vaulted groups
+   * @returns {Promise<Array>}
+   */
+  static async getVaultedGroups() {
+    try {
+      const data = await AsyncStorage.getItem(STORAGE_KEYS.VAULTED_GROUPS);
+      return data ? JSON.parse(data) : [];
+    } catch (error) {
+      console.error("[StorageService] Get vaulted groups error:", error);
+      return [];
+    }
+  }
+
+  /**
+   * Purge expired vaulted groups (15-day retention policy)
+   * @returns {Promise<number>} Number of purged items
+   */
+  static async purgeExpiredVault() {
+    try {
+      const vaultedGroups = await this.getVaultedGroups();
+      const now = new Date().getTime();
+      const FIFTEEN_DAYS_MS = 15 * 24 * 60 * 60 * 1000;
+
+      const unexpired = vaultedGroups.filter(g => {
+        const vaultedTime = g.vaultedAt || g.timestamp || 0;
+        return (now - vaultedTime) < FIFTEEN_DAYS_MS;
+      });
+
+      const purgedCount = vaultedGroups.length - unexpired.length;
+
+      if (purgedCount > 0) {
+        console.log(`[StorageService] Purging ${purgedCount} expired vaulted groups.`);
+        await AsyncStorage.setItem(STORAGE_KEYS.VAULTED_GROUPS, JSON.stringify(unexpired));
+
+        // Delete messages associated with purged groups
+        const expired = vaultedGroups.filter(g => {
+          const vaultedTime = g.vaultedAt || g.timestamp || 0;
+          return (now - vaultedTime) >= FIFTEEN_DAYS_MS;
+        });
+
+        for (const g of expired) {
+          await AsyncStorage.removeItem(`${STORAGE_KEYS.MESSAGES_PREFIX}_${g.id}`);
+          await AsyncStorage.removeItem(`${STORAGE_KEYS.UNREAD_PREFIX}_${g.id}`);
+        }
+      }
+
+      return purgedCount;
+    } catch (error) {
+      console.error("[StorageService] Purge expired vault error:", error);
+      return 0;
     }
   }
 
@@ -238,7 +397,13 @@ class EnhancedStorageService {
   static async getMessages(groupId) {
     try {
       const key = `${STORAGE_KEYS.MESSAGES_PREFIX}_${groupId}`;
-      const data = await AsyncStorage.getItem(key);
+      let data = null;
+      try {
+        data = await AsyncStorage.getItem(key);
+      } catch (e) {
+        console.warn("[StorageEnhanced] Corrupted DB Row detected, purging history:", e);
+        await AsyncStorage.removeItem(key);
+      }
       return data ? JSON.parse(data) : [];
     } catch (error) {
       console.error("[StorageService] Get messages error:", error);
@@ -256,13 +421,23 @@ class EnhancedStorageService {
     try {
       const messages = await this.getMessages(groupId);
 
+      // Deduplication check: If message already exists by ID, don't re-save
+      if (messageData.id && messages.find(m => m.id === messageData.id)) {
+        console.log(`[EnhancedStorageService] Duplicate message ignored: ${messageData.id}`);
+        return messages.find(m => m.id === messageData.id);
+      }
+
+      // Extract raw heavy base64 strings into physical on-device file blobs
+      const cachedMessage = await cacheMessageMedia(messageData);
+
       const newMessage = {
         id: messageData.id || this.generateId(),
         groupId,
         text: messageData.text,
+        images: cachedMessage.images || [],
         senderId: messageData.senderId,
         senderName: messageData.senderName,
-        createdAt: messageData.createdAt || new Date().getTime(),
+        timestamp: messageData.timestamp || messageData.createdAt || new Date().getTime(),
         read: false,
       };
 
@@ -271,16 +446,62 @@ class EnhancedStorageService {
       const key = `${STORAGE_KEYS.MESSAGES_PREFIX}_${groupId}`;
       await AsyncStorage.setItem(key, JSON.stringify(messages));
 
-      // Update group's last message
-      await this.updateGroup(groupId, {
-        lastMessage: newMessage.text.substring(0, 50),
-        lastMessageTime: newMessage.createdAt,
-      });
+      // Update group's last message (allow it to fail softly if the group hasn't arrived from socket yet)
+      try {
+        await this.updateGroup(groupId, {
+          lastMessage: newMessage.text.substring(0, 50),
+          lastMessageTime: newMessage.timestamp,
+        });
+      } catch (err) {
+        console.warn(`[EnhancedStorageService] Failed to update group preview for ${groupId}`);
+      }
 
       return newMessage;
     } catch (error) {
       console.error("[StorageService] Save message error:", error);
       throw error;
+    }
+  }
+
+  /**
+   * Delete a single message
+   * @param {string} groupId
+   * @param {string} messageId
+   * @returns {Promise<boolean>}
+   */
+  static async deleteMessage(groupId, messageId) {
+    try {
+      const messages = await this.getMessages(groupId);
+      const filtered = messages.filter((m) => m.id !== messageId);
+      const key = `${STORAGE_KEYS.MESSAGES_PREFIX}_${groupId}`;
+      await AsyncStorage.setItem(key, JSON.stringify(filtered));
+
+      // Update group last message preview if we deleted the last message
+      // (This is a simplified approach, a robust one would find the new last message)
+      try {
+        const groups = await this.getGroups();
+        const groupIndex = groups.findIndex((g) => g.id === groupId);
+        if (groupIndex !== -1 && groups[groupIndex].lastMessage) {
+          // We optionally could update it to the last remaining message's text
+          if (filtered.length > 0) {
+            const lastMsg = filtered[filtered.length - 1];
+            await this.updateGroup(groupId, {
+              lastMessage: lastMsg.text ? lastMsg.text.substring(0, 50) : "Media message",
+              lastMessageTime: lastMsg.timestamp,
+            });
+          } else {
+            await this.updateGroup(groupId, {
+              lastMessage: "No messages yet",
+              lastMessageTime: new Date().getTime(),
+            });
+          }
+        }
+      } catch (err) { }
+
+      return true;
+    } catch (error) {
+      console.error("[StorageService] Delete message error:", error);
+      return false;
     }
   }
 
@@ -403,26 +624,140 @@ class EnhancedStorageService {
     }
   }
 
-  // ============ UTILITIES ============
-
   /**
-   * Clear all chat data
+   * Clear ONLY ephemeral message data (Messages, active groups messages, 1-on-1 messages)
+   * Deliberately PRESERVES:
+   * - Contact List (@secure_chat_contacts_)
+   * - Active Chat List UI (@secure_chat_active_)
+   * - Group Metadata (@locksy_groups)
+   * - Vaulted groups (@locksy_vaulted_groups)
+   * - Vaulted direct chats (@secure_chat_vaulted_list)
+   * - All file system media in FileSystem.documentDirectory (Vault assets)
+   * - User Identity (userId, userPhoneNumber, userName)
+   * - Security Settings (privacy settings, password hashes)
    * @returns {Promise<boolean>}
    */
   static async clearAllChatData() {
     try {
+      console.log("[StorageService] Initiating selective message purge...");
       const allKeys = await AsyncStorage.getAllKeys();
+
       const keysToRemove = allKeys.filter(
-        (key) =>
-          key.startsWith(STORAGE_KEYS.GROUPS) ||
-          key.startsWith(STORAGE_KEYS.MESSAGES_PREFIX) ||
-          key.startsWith(STORAGE_KEYS.UNREAD_PREFIX),
+        (key) => {
+          // 1. Group Message Keys
+          if (key.startsWith(STORAGE_KEYS.MESSAGES_PREFIX)) return true;
+          if (key.startsWith(STORAGE_KEYS.UNREAD_PREFIX)) return true;
+
+          // 2. 1-on-1 Message Keys (messageService.js)
+          if (key.startsWith("messages:")) return true;
+          if (key.startsWith("pending:")) return true;
+          if (key === "@message_history") return true;
+          if (key === "@offline_queue") return true;
+
+          // 3. Chat List Service Keys - Messages only
+          if (key.startsWith("@secure_chat_messages_")) return true;
+
+          return false;
+        }
       );
 
-      await AsyncStorage.multiRemove(keysToRemove);
+      if (keysToRemove.length > 0) {
+        console.log(`[StorageService] Wiping ${keysToRemove.length} message data keys.`);
+        await AsyncStorage.multiRemove(keysToRemove);
+      }
+
       return true;
     } catch (error) {
-      console.error("[StorageService] Clear all data error:", error);
+      console.error("[StorageService] Clear message data error:", error);
+      return false;
+    }
+  }
+
+  /**
+   * Permanently delete messages for a specific chat or group
+   * @param {string} chatId 
+   */
+  static async clearChatMessages(chatId) {
+    try {
+      if (!chatId) return;
+      console.log(`[StorageService] Purging messages for chat: ${chatId}`);
+
+      const keys = [
+        `${STORAGE_KEYS.MESSAGES_PREFIX}${chatId}`,
+        `${STORAGE_KEYS.UNREAD_PREFIX}${chatId}`,
+        `messages:${chatId}`,
+        `@secure_chat_messages_${chatId}`
+      ];
+
+      await AsyncStorage.multiRemove(keys);
+      return true;
+    } catch (error) {
+      console.error(`[StorageService] Error clearing messages for ${chatId}:`, error);
+      return false;
+    }
+  }
+
+  /**
+   * WIPE ALL DATA (Nuclear Option)
+   * Clears AsyncStorage, SecureStore, and FileSystem
+   */
+  static async wipeAllData() {
+    try {
+      console.log("[StorageService] STARTING GLOBAL WIPE...");
+
+      // 1. Clear AsyncStorage
+      await AsyncStorage.clear();
+
+      // 2. Clear SecureStore (Password, Keys, etc.)
+      const secureKeys = [
+        "locksy_password_hash",
+        "locksy_password_salt",
+        "locksy_nickname",
+        "locksy_client_id",
+        "locksy_private_key",
+        "locksy_public_key",
+        "locksy_user_id",
+        "locksy_auth_token",
+        "locksy_avatar_uri",
+        "locksy_password_enc",
+        "userPhoneNumber",
+        "userName",
+        "has_phone_registered",
+        "onboarding_completed"
+      ];
+      for (const key of secureKeys) {
+        await SecureStore.deleteItemAsync(key).catch(() => { });
+      }
+
+      // 3. Clear FileSystem (Cached Media & Persistent Vault)
+      const dirs = [FileSystem.documentDirectory, FileSystem.cacheDirectory];
+      for (const dir of dirs) {
+        if (!dir) continue;
+        console.log(`[StorageService] Purging directory: ${dir}`);
+        try {
+          const dirInfo = await FileSystem.getInfoAsync(dir);
+          if (dirInfo.exists) {
+            const files = await FileSystem.readDirectoryAsync(dir);
+            for (const file of files) {
+              const fullPath = dir.endsWith('/') ? `${dir}${file}` : `${dir}/${file}`;
+              await FileSystem.deleteAsync(fullPath, { idempotent: true }).catch(err => {
+                console.warn(`[StorageService] Failed to delete ${fullPath}:`, err);
+              });
+            }
+          }
+        } catch (err) {
+          console.warn(`[StorageService] Error reading directory ${dir}:`, err);
+        }
+      }
+
+      // Bonus: Try to delete the entire document directory contents recursively if possible
+      // (Some versions of expo-file-system might handle this better with deleteAsync on the root)
+      // but we do it file-by-file above for maximum compatibility.
+
+      console.log("[StorageService] GLOBAL WIPE COMPLETED");
+      return true;
+    } catch (error) {
+      console.error("[StorageService] Error during wipe:", error);
       return false;
     }
   }

@@ -13,19 +13,23 @@ import {
 } from "react-native";
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect } from "@react-navigation/native";
-import StorageService from "../utils/storage";
+import EnhancedStorageService from "../utils/storageEnhanced";
+import connectionManager from "../utils/connectionManager";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import socketService from "../utils/socketService";
 
 const GroupsScreen = ({ navigation, route }) => {
   const [groups, setGroups] = useState([]);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
+  const [currentUserPhone, setCurrentUserPhone] = useState(null);
 
   /**
    * Load groups from AsyncStorage
    */
   const loadGroups = async () => {
     try {
-      const storedGroups = await StorageService.getGroups();
+      const storedGroups = await EnhancedStorageService.getGroups();
       setGroups(storedGroups);
     } catch (error) {
       console.error("Error loading groups:", error);
@@ -36,12 +40,19 @@ const GroupsScreen = ({ navigation, route }) => {
     }
   };
 
+  const loadUserPhone = async () => {
+    const phone = await AsyncStorage.getItem("userPhoneNumber");
+    const normalizedPhone = connectionManager.getPhoneNumber() || (phone ? socketService.normalizePhoneNumber(phone) : null) || phone;
+    setCurrentUserPhone(normalizedPhone);
+  };
+
   /**
    * Load groups when screen comes into focus
    */
   useFocusEffect(
     useCallback(() => {
       loadGroups();
+      loadUserPhone();
     }, []),
   );
 
@@ -58,7 +69,7 @@ const GroupsScreen = ({ navigation, route }) => {
    */
   const handleGroupPress = (group) => {
     // Mark messages as read
-    StorageService.markMessagesAsRead(group.id);
+    EnhancedStorageService.clearUnreadCount(group.id);
 
     // Navigate to chat screen
     navigation.navigate("GroupChat", {
@@ -110,7 +121,7 @@ const GroupsScreen = ({ navigation, route }) => {
           text: "Delete",
           style: "destructive",
           onPress: async () => {
-            const success = await StorageService.deleteGroup(group.id);
+            const success = await EnhancedStorageService.deleteGroup(group.id);
             if (success) {
               loadGroups();
               Alert.alert("Success", "Group deleted successfully");
@@ -145,18 +156,26 @@ const GroupsScreen = ({ navigation, route }) => {
       onLongPress={() => handleGroupLongPress(item)}
       delayLongPress={500}
     >
-      <View style={styles.avatarContainer}>
-        {item.image ? (
-          <Image source={{ uri: item.image }} style={styles.avatar} />
+      <TouchableOpacity
+        style={styles.avatarContainer}
+        onPress={() => {
+          navigation.navigate("GroupAdmin", { groupId: item.id });
+        }}
+        activeOpacity={0.8}
+      >
+        {item.avatar ? (
+          <Image source={{ uri: item.avatar.startsWith('/') ? `${connectionManager.getServerUrl()}${item.avatar}` : item.avatar }} style={styles.avatar} />
         ) : (
-          <View style={styles.avatar}>
-            <Text style={styles.avatarEmoji}>{item.avatar}</Text>
+          <View style={[styles.avatar, { backgroundColor: item.color || '#f3f4f6' }]}>
+            <Text style={styles.avatarEmoji}>
+              {EnhancedStorageService.getGroupInitials(item.name)}
+            </Text>
           </View>
         )}
         <View style={styles.encryptedBadge}>
           <Ionicons name="shield-checkmark" size={14} color="#10b981" />
         </View>
-      </View>
+      </TouchableOpacity>
 
       <View style={styles.groupContent}>
         <View style={styles.groupHeader}>

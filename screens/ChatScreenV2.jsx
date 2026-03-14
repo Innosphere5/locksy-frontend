@@ -9,11 +9,11 @@ import {
   TouchableOpacity,
   KeyboardAvoidingView,
   Platform,
-  SafeAreaView,
   ActivityIndicator,
   Alert,
   Keyboard,
 } from "react-native";
+import { SafeAreaView } from "react-native-safe-area-context";
 import { Ionicons } from "@expo/vector-icons";
 import { useFocusEffect, useIsFocused } from "@react-navigation/native";
 import { useChat } from "../context/ChatContext";
@@ -36,7 +36,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
  * - Sender name in group messages
  */
 
-const SOCKET_SERVER_URL = "http://192.168.1.7:3000"; // Update with your server URL
+const SOCKET_SERVER_URL = "http://192.168.1.2:3000"; // Update with your server URL
 
 const ChatScreen = ({ navigation, route }) => {
   const { groupId, groupName, groupColor } = route.params;
@@ -96,6 +96,19 @@ const ChatScreen = ({ navigation, route }) => {
 
     loadChatData();
   }, [groupId, clearUnreadCount]);
+
+  const { clearMessagesForChat } = useChat();
+
+  // AUTO-DELETE: Purge messages on exit
+  useEffect(() => {
+    return () => {
+      if (groupId) {
+        console.log(`[ChatScreenV2] 🛡️ Leaving chat ${groupId}. Purging messages.`);
+        EnhancedStorageService.clearChatMessages(groupId);
+        clearMessagesForChat(groupId);
+      }
+    };
+  }, [groupId, clearMessagesForChat]);
 
   // Connect to socket when screen is focused
   useFocusEffect(
@@ -200,6 +213,7 @@ const ChatScreen = ({ navigation, route }) => {
 
       // Update context
       await addMessage(groupId, {
+        id: newMessage.id,
         text: inputText.trim(),
         senderId: currentUserId,
         senderName: userName,
@@ -212,10 +226,66 @@ const ChatScreen = ({ navigation, route }) => {
       }
     } catch (error) {
       console.error("[ChatScreen] Send message error:", error);
+      // Let the user retry later by updating the local message state
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === newMessage.id ? { ...m, isError: true } : m
+        )
+      );
       Alert.alert("Error", "Failed to send message");
     } finally {
       setIsSending(false);
     }
+  };
+
+  // Handle message resend
+  const handleResend = async (failedMessage) => {
+    try {
+      // Clear error state optimistically
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === failedMessage.id ? { ...m, isError: false } : m
+        )
+      );
+
+      // Emit via socket (if connected)
+      if (isConnected()) {
+        emitGroupMessage(groupId, failedMessage.text);
+      } else {
+        throw new Error("Socket disconnected");
+      }
+
+      console.log("[ChatScreen] ✅ Message resent successfully");
+    } catch (error) {
+      console.error("[ChatScreen] Resend failed:", error);
+      // Reset to error state
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === failedMessage.id ? { ...m, isError: true } : m
+        )
+      );
+    }
+  };
+
+  // Handle message deletion
+  const handleDelete = async (messageId) => {
+    Alert.alert("Delete Message", "Remove this message?", [
+      {
+        text: "Delete",
+        style: "destructive",
+        onPress: async () => {
+          // Optimistic local deletion
+          setMessages((prev) => prev.filter((m) => m.id !== messageId));
+          try {
+            // NOTE: Add your socket delete emit here or via your connection manager
+            await EnhancedStorageService.deleteMessage(groupId, messageId);
+          } catch (error) {
+            console.error("[ChatScreen] Delete error:", error);
+          }
+        }
+      },
+      { text: "Cancel", style: "cancel" }
+    ]);
   };
 
   // Render message item
@@ -230,6 +300,8 @@ const ChatScreen = ({ navigation, route }) => {
         showSenderName={showSenderName}
         index={index}
         totalMessages={messages.length}
+        onResend={() => handleResend(item)}
+        onDelete={() => handleDelete(item.id)}
       />
     );
   };
