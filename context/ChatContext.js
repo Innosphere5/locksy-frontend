@@ -198,6 +198,31 @@ export const ChatProvider = ({ children }) => {
       }
     });
 
+    const unsubDeleted = connectionManager.on("group_deleted", async (data) => {
+      try {
+        const { groupId } = data;
+        console.log("[ChatContext] Received group_deleted via socket for ID:", groupId);
+        
+        // Remove from storage
+        await EnhancedStorageService.deleteGroup(groupId);
+        
+        // Update state
+        setGroups((prev) => prev.filter((g) => g.id !== groupId));
+        setMessages((prev) => {
+          const copy = { ...prev };
+          delete copy[groupId];
+          return copy;
+        });
+        setUnreadCounts((prev) => {
+          const copy = { ...prev };
+          delete copy[groupId];
+          return copy;
+        });
+      } catch (err) {
+        console.error("[ChatContext] Failed to process group_deleted", err);
+      }
+    });
+
     const unsubWipe = connectionManager.on("wipe_data", () => {
       console.log("[ChatContext] 🧹 Received wipe_data request. Clearing messages UI.");
       setMessages({});
@@ -207,6 +232,7 @@ export const ChatProvider = ({ children }) => {
     return () => {
       unsubAdded();
       unsubUpdated();
+      unsubDeleted();
       unsubWipe();
     };
   }, []);

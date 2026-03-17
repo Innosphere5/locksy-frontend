@@ -29,8 +29,12 @@ import VideoMessageCard from "../components/VideoMessageCard";
 import connectionManager from "../utils/connectionManager";
 import { CLIENT_CONFIG } from "../utils/config";
 import * as VideoThumbnails from 'expo-video-thumbnails';
+import { Audio } from "expo-av";
+import AudioMessageCard from "../components/AudioMessageCard";
 import * as ScreenCapture from "expo-screen-capture";
-import { getDynamicLocalUri } from "../utils/mediaCache";
+import * as IntentLauncher from "expo-intent-launcher";
+import { VideoView, useVideoPlayer } from "expo-video";
+import { getDynamicLocalUri, getExtFromMime } from "../utils/mediaCache";
 import EnhancedStorageService from "../utils/storageEnhanced";
 
 /**
@@ -50,10 +54,199 @@ import EnhancedStorageService from "../utils/storageEnhanced";
  * 6. Added proper error boundary for FileSystem operations
  */
 
+const formatDuration = (millis) => {
+  if (!millis || isNaN(millis)) return "0:00";
+  const totalSeconds = millis / 1000;
+  const m = Math.floor(totalSeconds / 60);
+  const s = Math.floor(totalSeconds % 60);
+  return `${m}:${s.toString().padStart(2, "0")}`;
+};
+
+const VoiceViewer = ({ uri, onClose }) => {
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [sound, setSound] = useState(null);
+  const [status, setStatus] = useState(null);
+
+  useEffect(() => {
+    loadSound();
+    return () => {
+      if (sound) sound.unloadAsync();
+    };
+  }, []);
+
+  const loadSound = async () => {
+    try {
+      const { sound: newSound } = await Audio.Sound.createAsync(
+        { uri },
+        { shouldPlay: true },
+        (s) => setStatus(s)
+      );
+      setSound(newSound);
+      setIsPlaying(true);
+    } catch (e) {
+      console.error("[ChatDetail] Voice playback error:", e);
+      Alert.alert("Playback Error", "Could not play this voice message.");
+    }
+  };
+
+  const handlePlayPause = async () => {
+    if (!sound) return;
+    if (isPlaying) {
+      await sound.pauseAsync();
+      setIsPlaying(false);
+    } else {
+      if (status?.didJustFinish) {
+        await sound.setPositionAsync(0);
+      }
+      await sound.playAsync();
+      setIsPlaying(true);
+    }
+  };
+
+  return (
+    <View style={styles.viewerContainer}>
+      <Ionicons name="mic" size={80} color="#fff" style={{ marginBottom: 20 }} />
+      <TouchableOpacity onPress={handlePlayPause} style={{ marginBottom: 20 }}>
+        <Ionicons name={isPlaying ? "pause-circle" : "play-circle"} size={80} color="#fff" />
+      </TouchableOpacity>
+      <Text style={{ color: "#fff", fontSize: 18, fontWeight: "600" }}>
+        {status?.isLoaded ? `${formatDuration(status.positionMillis)} / ${formatDuration(status.durationMillis)}` : "Loading..."}
+      </Text>
+    </View>
+  );
+};
+
+const DocumentViewer = ({ mediaNode, onClose }) => {
+  const [opening, setOpening] = useState(false);
+
+  const handleOpen = async () => {
+    if (opening) return;
+    setOpening(true);
+    try {
+      const uri = mediaNode.url || getDynamicLocalUri(mediaNode.localUri) || mediaNode.uri;
+      if (!uri) {
+        Alert.alert("Error", "File data is not available.");
+        onClose();
+        return;
+      }
+
+      const ext = getExtFromMime(mediaNode.mimeType, mediaNode.type, mediaNode.name) || 'bin';
+      const safeFileName = `temp_doc_${Date.now()}.${ext}`;
+      const separator = FileSystem.cacheDirectory.endsWith('/') ? '' : '/';
+      const destUri = `${FileSystem.cacheDirectory}${separator}${safeFileName}`;
+      const safeDestUri = (destUri.startsWith("/") && !destUri.startsWith("//")) ? `file://${destUri}` : destUri;
+
+      let fileToOpen = null;
+      const serverBaseUrl = (connectionManager.getServerUrl() || "").replace(/\/$/, "");
+
+      let finalUri = uri;
+      if (uri.startsWith('/uploads/')) {
+        finalUri = serverBaseUrl + uri;
+      }
+
+      if (finalUri.startsWith('http')) {
+        // Download first to cache directory instead of document directory
+        const downloadResumable = FileSystem.createDownloadResumable(finalUri, destUri, {});
+        const result = await downloadResumable.downloadAsync();
+        const localUri = result?.uri || destUri;
+        fileToOpen = (localUri.startsWith("/") && !localUri.startsWith("//")) ? `file://${localUri}` : localUri;
+      } else if (mediaNode.base64) {
+        // Write base64 to file
+        await FileSystem.writeAsStringAsync(destUri, mediaNode.base64, {
+          encoding: FileSystem.EncodingType.Base64,
+        });
+        fileToOpen = safeDestUri;
+      } else {
+        fileToOpen = (finalUri.startsWith("/") && !finalUri.startsWith("//")) ? `file://${finalUri}` : finalUri;
+      }
+
+      if (Platform.OS === "android") {
+        try {
+          const contentUri = await FileSystem.getContentUriAsync(fileToOpen);
+          await IntentLauncher.startActivityAsync("android.intent.action.VIEW", {
+            data: contentUri,
+            flags: 1, // FLAG_GRANT_READ_URI_PERMISSION
+            type: mediaNode.mimeType || "*/*",
+          });
+        } catch (intentErr) {
+          console.error("[ChatDetail] IntentLauncher error:", intentErr);
+          await Sharing.shareAsync(fileToOpen);
+        }
+      } else {
+        await Sharing.shareAsync(fileToOpen);
+      }
+    } catch (e) {
+      console.error("[ChatDetail] Document open error:", e);
+      Alert.alert("Error", "Could not open document correctly.");
+    } finally {
+      setOpening(false);
+    }
+  };
+
+  useEffect(() => {
+    handleOpen();
+  }, []);
+
+  return (
+    <View style={styles.viewerContainer}>
+      <Ionicons name="document-text" size={80} color="#fff" style={{ marginBottom: 20 }} />
+      <Text style={{ color: "#fff", fontSize: 18, fontWeight: "600", marginBottom: 20 }}>
+        {mediaNode.name || "Opening Document..."}
+      </Text>
+      {opening && <ActivityIndicator size="large" color="#fff" />}
+      <TouchableOpacity 
+        onPress={handleOpen} 
+        style={{ backgroundColor: 'rgba(255,255,255,0.2)', padding: 12, borderRadius: 10, marginTop: 10 }}
+      >
+        <Text style={{ color: '#fff' }}>Retry Opening</Text>
+      </TouchableOpacity>
+    </View>
+  );
+};
+
 const VideoViewer = ({ uri, onClose }) => {
-  const player = useVideoPlayer({ uri }, (p) => {
-    p.play();
+  const [videoUri, setVideoUri] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  const player = useVideoPlayer(videoUri ? { uri: videoUri } : null, (p) => {
+    if (p) p.play();
   });
+
+  useEffect(() => {
+    const prepareVideo = async () => {
+      try {
+        if (!uri) return;
+        
+        // If it's already a local file or data URI, use it directly
+        if (uri.startsWith('file://') || uri.startsWith('data:')) {
+          setVideoUri(uri);
+          setLoading(false);
+          return;
+        }
+
+        // For remote URLs, download to cache first to ensure smooth playback
+        const safeFileName = `temp_video_${Date.now()}.mp4`;
+        const destUri = `${FileSystem.cacheDirectory}${safeFileName}`;
+        
+        const downloadResumable = FileSystem.createDownloadResumable(uri, destUri, {});
+        const result = await downloadResumable.downloadAsync();
+        
+        if (result?.uri) {
+          const finalUri = (result.uri.startsWith("/") && !result.uri.startsWith("//")) ? `file://${result.uri}` : result.uri;
+          setVideoUri(finalUri);
+        } else {
+          setVideoUri(uri); // Fallback to remote if download fails
+        }
+      } catch (e) {
+        console.error("[ChatDetail] prepareVideo error:", e);
+        setVideoUri(uri); // Fallback to remote
+      } finally {
+        setLoading(false);
+      }
+    };
+
+    prepareVideo();
+  }, [uri]);
 
   return (
     <View style={styles.viewerContainer}>
@@ -65,17 +258,21 @@ const VideoViewer = ({ uri, onClose }) => {
         <Ionicons name="close" size={30} color="#fff" />
       </TouchableOpacity>
 
-      <VideoView
-        player={player}
-        style={styles.viewerMedia}
-        contentFit="contain"
-        nativeControls
-        onError={(e) => {
-          console.error("[ChatDetail] Video playback error:", e);
-          Alert.alert("Playback Error", "Could not play this video.");
-          onClose();
-        }}
-      />
+      {loading ? (
+        <ActivityIndicator size="large" color="#fff" />
+      ) : (
+        <VideoView
+          player={player}
+          style={styles.viewerMedia}
+          contentFit="contain"
+          nativeControls
+          onError={(e) => {
+            console.error("[ChatDetail] Video playback error:", e);
+            Alert.alert("Playback Error", "Could not play this video.");
+            onClose();
+          }}
+        />
+      )}
     </View>
   );
 };
@@ -98,6 +295,12 @@ const ChatDetailScreen = ({ navigation, route }) => {
   const [connectionStatus, setConnectionStatus] = useState("loading");
   const [isLoading, setIsLoading] = useState(true);
   const [selectedImages, setSelectedImages] = useState([]);
+  // Voice recording state
+  const [isRecording, setIsRecording] = useState(false);
+  const [recording, setRecording] = useState(null);
+  const [recordingDuration, setRecordingDuration] = useState(0);
+  const recordingRef = useRef(null);
+  const recordingIntervalRef = useRef(null);
   const [showImagePreview, setShowImagePreview] = useState(false);
   const [editingMessage, setEditingMessage] = useState(null);
   const [viewerMedia, setViewerMedia] = useState(null);
@@ -123,6 +326,14 @@ const ChatDetailScreen = ({ navigation, route }) => {
     });
   };
 
+  // Format duration for recording
+  const formatDuration = (milliseconds) => {
+    const totalSeconds = Math.floor(milliseconds / 1000);
+    const minutes = Math.floor(totalSeconds / 60);
+    const seconds = totalSeconds % 60;
+    return `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+  };
+
   /**
    * Resolves the URI to display for a media node.
    * NEVER returns a base64 data URI for video (too large).
@@ -131,7 +342,15 @@ const ChatDetailScreen = ({ navigation, route }) => {
   const resolveMediaUri = useCallback((mediaNode) => {
     if (!mediaNode) return null;
     // Prioritize remote URL for received media, then localUri, then fallback to base64
-    return mediaNode.url || getDynamicLocalUri(mediaNode.localUri) || mediaNode.uri || (mediaNode.base64 ? `data:${mediaNode.mimeType || 'image/jpeg'};base64,${mediaNode.base64}` : null);
+    let uri = mediaNode.url || getDynamicLocalUri(mediaNode.localUri) || mediaNode.uri;
+    
+    // Prepend server base URL if it's a path-only from the server
+    if (uri && uri.startsWith('/uploads/')) {
+      const serverBaseUrl = (connectionManager.getServerUrl() || "").replace(/\/$/, "");
+      uri = serverBaseUrl + uri;
+    }
+
+    return uri || (mediaNode.base64 ? `data:${mediaNode.mimeType || 'image/jpeg'};base64,${mediaNode.base64}` : null);
   }, []);
 
   const isMyMessage = useCallback((message) => {
@@ -379,6 +598,150 @@ const ChatDetailScreen = ({ navigation, route }) => {
     });
   }, []);
 
+  // Audio Recording Logic
+  const startRecording = async () => {
+    try {
+      const { status } = await Audio.requestPermissionsAsync();
+      if (status !== 'granted') {
+        Alert.alert('Permission Denied', 'Permission to access microphone is required for voice messages.');
+        return;
+      }
+
+      // Aggressive cleanup: stop any previous recording object before creating a new one
+      if (recordingRef.current) {
+        try {
+          await recordingRef.current.stopAndUnloadAsync();
+        } catch (e) {
+          console.log("[ChatDetail] Error cleanup previous recording:", e);
+        } finally {
+          recordingRef.current = null;
+        }
+      }
+
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: true,
+        playsInSilentModeIOS: true,
+        staysActiveInBackground: false,
+        shouldDuckAndroid: true,
+        playThroughEarpieceAndroid: false,
+      });
+
+      const { recording } = await Audio.Recording.createAsync(
+        Audio.RecordingOptionsPresets.HIGH_QUALITY
+      );
+      recordingRef.current = recording;
+      setRecording(recording); // Keep for UI if needed, but logic uses Ref
+      setIsRecording(true);
+      setRecordingDuration(0);
+
+      recordingIntervalRef.current = setInterval(() => {
+        setRecordingDuration((prev) => prev + 1);
+      }, 1000);
+
+      console.log('Recording started');
+    } catch (err) {
+      console.error('Failed to start recording', err);
+      Alert.alert('Recording Error', 'Failed to start recording. Please try again.');
+      setIsRecording(false);
+      setRecording(null);
+      clearInterval(recordingIntervalRef.current);
+    }
+  };
+
+  const stopRecording = async () => {
+    const recordingToStop = recordingRef.current;
+    recordingRef.current = null; // Clear Ref immediately
+    setRecording(null);
+    setIsRecording(false);
+    clearInterval(recordingIntervalRef.current);
+    recordingIntervalRef.current = null;
+
+    if (!recordingToStop) return;
+
+    try {
+      await recordingToStop.stopAndUnloadAsync();
+      await Audio.setAudioModeAsync({
+        allowsRecordingIOS: false,
+        playsInSilentModeIOS: true,
+        staysActiveInBackground: false,
+        shouldDuckAndroid: true,
+        playThroughEarpieceAndroid: false,
+      });
+
+      const uri = recordingToStop.getURI();
+      const duration = recordingDuration; // Use the tracked duration
+
+      if (uri && duration > 0) {
+        // Save the audio file to persistent storage
+        const filename = `chat_audio_${Date.now()}_${Math.round(Math.random() * 1000)}.m4a`;
+        const separator = FileSystem.documentDirectory.endsWith('/') ? '' : '/';
+        const persistentUri = `${FileSystem.documentDirectory}${separator}${filename}`;
+        await FileSystem.copyAsync({ from: uri, to: persistentUri });
+
+        const fileInfo = await FileSystem.getInfoAsync(persistentUri);
+        const sizeMB = (fileInfo.size || 0) / (1024 * 1024);
+
+        const voiceMsg = {
+          id: `audio_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`,
+          uri: persistentUri,
+          localUri: persistentUri,
+          size: sizeMB,
+          duration: duration, // duration in seconds
+          mimeType: 'audio/m4a',
+          name: filename,
+          type: 'voice',
+        };
+
+        // If no text, auto-send immediately like WhatsApp
+        if (messageText.trim() === "" && selectedImages.length === 0) {
+          // Use a small delay to ensure recording state is cleared from UI
+          setTimeout(() => {
+             handleSendInternal([voiceMsg]);
+          }, 100);
+        } else {
+          setSelectedImages((prev) => [...prev, voiceMsg].slice(0, 5));
+          setShowImagePreview(true);
+        }
+      } else {
+        Alert.alert('Recording too short', 'Voice message must be at least 1 second long.');
+      }
+    } catch (error) {
+      console.error('Failed to stop recording or process audio', error);
+      Alert.alert('Recording Error', 'Failed to process recording. Please try again.');
+    } finally {
+      setRecording(null);
+      setRecordingDuration(0);
+    }
+  };
+
+  const cancelRecording = async () => {
+    const recordingToCancel = recordingRef.current;
+    recordingRef.current = null; // Clear Ref immediately
+    setRecording(null);
+    setIsRecording(false);
+    clearInterval(recordingIntervalRef.current);
+    recordingIntervalRef.current = null;
+
+    if (recordingToCancel) {
+      console.log('Cancelling recording');
+      try {
+        await recordingToCancel.stopAndUnloadAsync();
+        await Audio.setAudioModeAsync({
+          allowsRecordingIOS: false,
+          playsInSilentModeIOS: true,
+          staysActiveInBackground: false,
+          shouldDuckAndroid: true,
+          playThroughEarpieceAndroid: false,
+        });
+      } catch (error) {
+        console.error('Failed to stop/unload recording during cancel', error);
+      } finally {
+        setRecording(null);
+        setRecordingDuration(0);
+      }
+    }
+  };
+
   // Load message history from local storage
   const loadMessages = useCallback(async () => {
     try {
@@ -544,7 +907,11 @@ const ChatDetailScreen = ({ navigation, route }) => {
 
   // Send message through global connection manager
   const handleSend = useCallback(async () => {
-    if (!messageText.trim() && selectedImages.length === 0) return;
+     return handleSendInternal(selectedImages);
+  }, [messageText, selectedImages, chatData.phoneNumber, editingMessage, isViewOnce]);
+
+  const handleSendInternal = useCallback(async (attachmentsToUse) => {
+    if (!messageText.trim() && attachmentsToUse.length === 0) return;
 
     const text = messageText.trim();
     // Extract images BEFORE clearing state and strip native URIs and large metadata
@@ -552,7 +919,7 @@ const ChatDetailScreen = ({ navigation, route }) => {
     const messageId = `msg_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
 
     // Snapshot images before clearing state
-    const imagesSnapshot = [...selectedImages];
+    const imagesSnapshot = [...attachmentsToUse];
 
     // Clear UI immediately for perceived performance
     setMessageText("");
@@ -588,7 +955,7 @@ const ChatDetailScreen = ({ navigation, route }) => {
 
       // Ensure NO video tries to upload purely via Base64 socket message
       // Always use HTTP resumable upload to trigger the progress bar and save RAM
-      if (img.type === "video" || ((img.type === "document") && img.size >= 5 && !img.url)) {
+      if (img.type === "video" || img.type === "voice" || ((img.type === "document") && img.size >= 5 && !img.url)) {
         try {
           console.log(`[ChatDetail] 📤 Uploading ${img.type} via HTTP...`);
           const serverUrl = connectionManager.getServerUrl();
@@ -630,14 +997,14 @@ const ChatDetailScreen = ({ navigation, route }) => {
       }
 
       return {
-        base64: img.type !== 'video' ? img.base64 : null,
+        base64: img.type === 'voice' ? (img.base64 || null) : (img.type !== 'video' ? img.base64 : null),
         thumbnailBase64: img.type === 'video' ? img.thumbnailBase64 : null,
         url: uploadUrl || img.url,
         type: img.type || "image",
         mimeType: img.mimeType || "image/jpeg",
         name: img.name || `media_${Date.now()}`,
         // Preserve file metadata for documents and videos
-        ...((img.type === "document" || img.type === "video") && {
+        ...((img.type === "document" || img.type === "video" || img.type === "voice") && {
           localUri: img.localUri,
           size: img.size,
           duration: img.duration,
@@ -720,7 +1087,7 @@ const ChatDetailScreen = ({ navigation, route }) => {
     } finally {
       setIsSending(false);
     }
-  }, [messageText, selectedImages, chatData.phoneNumber, editingMessage]);
+  }, [messageText, selectedImages, chatData.phoneNumber, editingMessage, isViewOnce, recordingDuration]);
 
   // Resend a failed message
   const handleResend = useCallback(async (failedMessage) => {
@@ -907,9 +1274,16 @@ const ChatDetailScreen = ({ navigation, route }) => {
                     text: "Open",
                     onPress: async () => {
                       if (hasImages) {
-                        const firstImg = item.images[0];
-                        const displayUri = getDynamicLocalUri(firstImg.localUri) || firstImg.uri || (firstImg.base64 ? `data:image/jpeg;base64,${firstImg.base64}` : '');
-                        setViewerMedia({ uri: displayUri, type: "image", isViewOnce: true, messageId: item.id });
+                        const media = item.images[0];
+                        const displayUri = resolveMediaUri(media);
+                        setViewerMedia({ 
+                          uri: displayUri, 
+                          type: media.type || "image", 
+                          isViewOnce: true, 
+                          messageId: item.id,
+                          from: item.from,
+                          mediaNode: media // Pass full node for document opening
+                        });
                       } else {
                         Alert.alert("🔒 Secret Message", item.text, [{
                           text: "Close",
@@ -988,6 +1362,7 @@ const ChatDetailScreen = ({ navigation, route }) => {
                             isMine={isOwn}
                             messageId={item.id}
                             docIndex={idx}
+                            serverBaseUrl={connectionManager.getServerUrl()}
                           />
                         );
                       }
@@ -1019,6 +1394,20 @@ const ChatDetailScreen = ({ navigation, route }) => {
                                 console.error("[ChatDetail] Video delete error:", err);
                               }
                             }}
+                          />
+                        );
+                      }
+
+                      if (mediaNode.type === "voice") {
+                        return (
+                          <AudioMessageCard
+                            key={`${item.id}_voice_${idx}`}
+                            mediaNode={mediaNode}
+                            isMine={isOwn}
+                            messageId={item.id}
+                            docIndex={idx}
+                            uploadProgress={messageUploadProgress[item.id]}
+                            serverBaseUrl={connectionManager.getServerUrl()}
                           />
                         );
                       }
@@ -1155,7 +1544,7 @@ const ChatDetailScreen = ({ navigation, route }) => {
         </View>
       </View>
     );
-  }, [chatData.phoneNumber, handleReaction, handleResend]);
+  }, [chatData.phoneNumber, handleReaction, handleResend, messageUploadProgress, resolveMediaUri, isMyMessage, setViewerMedia, messages]);
 
   // Render empty message list
   const renderEmpty = () => (
@@ -1312,6 +1701,10 @@ const ChatDetailScreen = ({ navigation, route }) => {
                     <View style={[styles.previewImage, { backgroundColor: '#eff6ff', justifyContent: 'center', alignItems: 'center' }]}>
                       <Ionicons name="document-text" size={30} color="#2563eb" />
                     </View>
+                  ) : image.type === "voice" ? (
+                    <View style={[styles.previewImage, { backgroundColor: '#fefce8', justifyContent: 'center', alignItems: 'center' }]}>
+                      <Ionicons name="mic" size={30} color="#ca8a04" />
+                    </View>
                   ) : (
                     <Image
                       source={{ uri: image.uri }}
@@ -1400,19 +1793,47 @@ const ChatDetailScreen = ({ navigation, route }) => {
           )}
 
 
-          {/* Send Button */}
-          <TouchableOpacity
-            style={[styles.sendButton, !canSend && styles.sendButtonDisabled]}
-            onPress={handleSend}
-            disabled={!canSend}
-          >
-            {isSending ? (
-              <ActivityIndicator size="small" color="#ffffff" />
-            ) : (
-              <Ionicons name="send" size={20} color="#ffffff" />
-            )}
-          </TouchableOpacity>
+          {/* Send Button or Voice Button */}
+          {messageText.trim().length === 0 && selectedImages.length === 0 && !editingMessage ? (
+            <TouchableOpacity
+              style={[
+                styles.sendButton,
+                isRecording && { backgroundColor: "#ef4444" }
+              ]}
+              onPressIn={startRecording}
+              onPressOut={stopRecording}
+              activeOpacity={0.7}
+            >
+              <Ionicons 
+                name={isRecording ? "mic" : "mic-outline"} 
+                size={22} 
+                color="#ffffff" 
+              />
+            </TouchableOpacity>
+          ) : (
+            <TouchableOpacity
+              style={[styles.sendButton, !canSend && styles.sendButtonDisabled]}
+              onPress={handleSend}
+              disabled={!canSend}
+            >
+              {isSending ? (
+                <ActivityIndicator size="small" color="#ffffff" />
+              ) : (
+                <Ionicons name="send" size={20} color="#ffffff" />
+              )}
+            </TouchableOpacity>
+          )}
         </View>
+
+        {isRecording && (
+          <View style={styles.recordingIndicator}>
+            <View style={styles.recordingDot} />
+            <Text style={styles.recordingText}>Recording: {formatDuration(recordingDuration * 1000)}</Text>
+            <TouchableOpacity onPress={cancelRecording}>
+              <Text style={styles.cancelRecordingText}>Cancel</Text>
+            </TouchableOpacity>
+          </View>
+        )}
 
         {connectionStatus !== "connected" && (
           <Text style={styles.connectionWarning}>
@@ -1438,9 +1859,9 @@ const ChatDetailScreen = ({ navigation, route }) => {
                 );
                 // Notify sender
                 try {
-                  const msg = messages.find(m => m.id === viewerMedia.messageId);
-                  if (msg?.from) {
-                    await connectionManager.notifyViewOnceSeen(msg.from, viewerMedia.messageId);
+                  const notifyFrom = viewerMedia.from || messages.find(m => m.id === viewerMedia.messageId)?.from;
+                  if (notifyFrom) {
+                    await connectionManager.notifyViewOnceSeen(notifyFrom, viewerMedia.messageId);
                   }
                 } catch (e) {
                   console.error("[ChatDetail] View-once notify error:", e);
@@ -1466,6 +1887,23 @@ const ChatDetailScreen = ({ navigation, route }) => {
               style={styles.viewerImage}
               resizeMode="contain"
             />
+          )}
+
+          {viewerMedia?.type === "video" && (
+            <VideoViewer uri={viewerMedia.uri} onClose={() => {
+              // Close button is already in common overlay, but we might want a local one or just handle it via the modal close logic
+            }} />
+          )}
+
+          {viewerMedia?.type === "voice" && (
+            <VoiceViewer uri={viewerMedia.uri} onClose={() => {
+            }} />
+          )}
+
+          {viewerMedia?.type === "document" && (
+            <DocumentViewer mediaNode={viewerMedia.mediaNode} onClose={() => {
+              setViewerMedia(null);
+            }} />
           )}
         </View>
       </Modal>
@@ -1597,9 +2035,38 @@ const styles = StyleSheet.create({
     backgroundColor: "transparent",
     paddingHorizontal: 0,
     paddingVertical: 0,
-    borderWidth: 0,
-    borderBottomLeftRadius: 10,
-    borderBottomRightRadius: 10,
+  },
+  recordingIndicator: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#fee2e2",
+    paddingVertical: 6,
+    paddingHorizontal: 12,
+    borderRadius: 20,
+    marginTop: 8,
+    alignSelf: "center",
+    borderWidth: 1,
+    borderColor: "#fecaca",
+  },
+  recordingDot: {
+    width: 8,
+    height: 8,
+    borderRadius: 4,
+    backgroundColor: "#ef4444",
+    marginRight: 8,
+  },
+  recordingText: {
+    fontSize: 12,
+    color: "#ef4444",
+    fontWeight: "600",
+    flex: 1,
+  },
+  cancelRecordingText: {
+    fontSize: 12,
+    color: "#4b5563",
+    marginLeft: 12,
+    fontWeight: "500",
+    textDecorationLine: "underline",
   },
   messageText: {
     fontSize: 14,

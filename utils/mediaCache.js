@@ -22,6 +22,8 @@ export const getDynamicLocalUri = (savedUri) => {
     const isOurFile = filename.startsWith('vault_') || 
                       filename.startsWith('chat_media_') || 
                       filename.startsWith('chat_video_') ||
+                      filename.startsWith('chat_audio_') ||
+                      filename.startsWith('audio_') ||
                       filename.startsWith('document_');
     
     if (isOurFile) {
@@ -243,7 +245,7 @@ export const getVaultMedia = async () => {
 };
 
 // Helper: derive file extension from mimeType, type string, or filename
-const getExtFromMime = (mimeType = '', type = '', name = '') => {
+export const getExtFromMime = (mimeType = '', type = '', name = '') => {
     if (mimeType.includes('video/mp4')) return 'mp4';
     if (mimeType.includes('video/')) return 'mp4';
     if (mimeType.includes('image/png')) return 'png';

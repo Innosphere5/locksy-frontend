@@ -116,10 +116,10 @@ class ConnectionManager {
     } catch (e) {
       console.warn("[ConnectionManager] Error accessing CLIENT_CONFIG:", e);
     }
-    
+
     // Fallback to hardcoded IP if config is not available
     console.log("[ConnectionManager] Falling back to hardcoded server URL");
-    return "http://192.168.1.2:3000";
+    return "http://192.168.1.4:3000";
   }
 
   /**
@@ -334,12 +334,12 @@ class ConnectionManager {
 
     socketService.on("disconnected", async (data) => {
       console.warn("[ConnectionManager] 🔌 Disconnected:", data.reason);
-      
+
       // AUTO-DELETE LOGIC: Wipe ephemeral chat data on disconnect
       try {
         console.log("[ConnectionManager] 🛡️ Triggering automatic chat data purge due to disconnection...");
         await EnhancedStorageService.clearAllChatData();
-        
+
         // Notify UI to clear state
         this.emit("wipe_data");
         this.emit("connection_status", {
@@ -474,23 +474,25 @@ class ConnectionManager {
           // Generate base64 buffers directly in the background thread to prevent UI freezing 
           const socketImages = await Promise.all(
             (message.images || []).map(async (img) => {
+              // Create a clean copy without local paths for the receiver
+              const { localUri, uri, ...cleanImg } = img;
+
               // If it already has a URL (uploaded via HTTP) or already has base64, skip
-              if (img.url || img.base64) return img;
+              if (img.url || img.base64) return cleanImg;
 
               // If it's a large video/file (over 5MB) and has no URL, don't read as base64
-              // It should have been uploaded via HTTP in the UI layer.
               if (img.size > 5 && (img.type === "video" || img.type === "document")) {
                 console.log(`[ConnectionManager] ⚠️ Skipping base64 for large ${img.type}: ${img.size.toFixed(2)}MB`);
-                return img;
+                return cleanImg;
               }
 
               if (img.localUri || img.uri) {
                 try {
                   const b64 = await FileSystem.readAsStringAsync(img.localUri || img.uri, { encoding: FileSystem.EncodingType.Base64 });
-                  return { ...img, base64: b64 };
+                  return { ...cleanImg, base64: b64 };
                 } catch (e) { console.warn("Failed caching b64 for socket", e); }
               }
-              return img;
+              return cleanImg;
             })
           );
 
@@ -717,22 +719,25 @@ class ConnectionManager {
         // Background b64 encoding to prevent UI freezing
         const socketImages = await Promise.all(
           (message.images || []).map(async (img) => {
+            // Create a clean copy without local paths for the receiver
+            const { localUri, uri, ...cleanImg } = img;
+
             // If it already has a URL (uploaded via HTTP) or already has base64, skip
-            if (img.url || img.base64) return img;
+            if (img.url || img.base64) return cleanImg;
 
             // If it's a large video/file (over 5MB) and has no URL, don't read as base64
             if (img.size > 5 && (img.type === "video" || img.type === "document")) {
               console.log(`[ConnectionManager] ⚠️ Skipping base64 for large ${img.type}: ${img.size.toFixed(2)}MB`);
-              return img;
+              return cleanImg;
             }
 
             if (img.localUri || img.uri) {
               try {
                 const b64 = await FileSystem.readAsStringAsync(img.localUri || img.uri, { encoding: FileSystem.EncodingType.Base64 });
-                return { ...img, base64: b64 };
+                return { ...cleanImg, base64: b64 };
               } catch (e) { console.warn("Failed caching b64 for socket", e); }
             }
-            return img;
+            return cleanImg;
           })
         );
 

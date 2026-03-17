@@ -124,6 +124,28 @@ const VideoMessageCard = ({
         }
     }, [progress, uploadProgress, isMine]);
 
+    // Verify file existence on mount (especially for receivers who might have invalid localUri)
+    useEffect(() => {
+        const verifyFile = async () => {
+            const uri = getDynamicLocalUri(mediaNode.localUri) || (isMine ? mediaNode.uri : null);
+            if (uri && !uri.startsWith('http') && !uri.startsWith('data:')) {
+                const info = await FileSystem.getInfoAsync(ensureFileUri(uri));
+                if (!info.exists) {
+                    console.log("[VideoCard] File not found at:", uri, "Resetting to idle.");
+                    setDlState("idle");
+                    setPlayerUri(null);
+                } else {
+                    setDlState("done");
+                    setPlayerUri(ensureFileUri(uri));
+                }
+            } else if (!uri) {
+                setDlState("idle");
+                setPlayerUri(null);
+            }
+        };
+        verifyFile();
+    }, [mediaNode.localUri]);
+
     // Cleanup download if component unmounts mid-download
     useEffect(() => {
         return () => {

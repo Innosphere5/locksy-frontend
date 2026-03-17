@@ -49,7 +49,7 @@ export const SERVER_CONFIG = {
 export const CLIENT_CONFIG = {
   // Server Connection
   SOCKET_SERVER_URL:
-    process.env.REACT_APP_SOCKET_SERVER || "http://192.168.1.2:3000",
+    process.env.REACT_APP_SOCKET_SERVER || "http://192.168.1.4:3000",
   SOCKET_RECONNECTION_ATTEMPTS: 5,
   SOCKET_RECONNECTION_DELAY: 2000,
 

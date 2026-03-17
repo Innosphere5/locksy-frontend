@@ -25,12 +25,31 @@ import { getDynamicLocalUri } from "../utils/mediaCache";
  *   Long files show a live progress bar as the write proceeds.
  * - Receiver, already downloaded → shows Open button, opens instantly.
  */
-const DocumentMessageCard = ({ mediaNode, isMine, messageId, docIndex }) => {
+const DocumentMessageCard = ({ mediaNode, isMine, messageId, docIndex, serverBaseUrl }) => {
     const [downloadState, setDownloadState] = useState(
         // If we already have a cached localUri, start in "done" state
         getDynamicLocalUri(mediaNode.localUri) ? "done" : "idle"
     );
     const [progress, setProgress] = useState(0); // 0–1
+
+    // Verify file existence on mount (especially for receivers who might have invalid localUri)
+    React.useEffect(() => {
+        const verifyFile = async () => {
+            const uri = getDynamicLocalUri(mediaNode.localUri);
+            if (uri && !uri.startsWith('http') && !uri.startsWith('data:')) {
+                const info = await FileSystem.getInfoAsync(uri);
+                if (!info.exists) {
+                    console.log("[DocCard] File not found at:", uri, "Resetting to idle.");
+                    setDownloadState("idle");
+                } else {
+                    setDownloadState("done");
+                }
+            } else if (!uri) {
+                setDownloadState("idle");
+            }
+        };
+        verifyFile();
+    }, [mediaNode.localUri]);
 
     // ---------- helpers ----------
 
@@ -48,6 +67,14 @@ const DocumentMessageCard = ({ mediaNode, isMine, messageId, docIndex }) => {
         if (name.endsWith(".zip")) return "application/zip";
         if (name.endsWith(".csv")) return "text/csv";
         return "*/*";
+    };
+
+    /** Resolve path-only URLs to full server URLs */
+    const resolveDocumentUrl = (url, baseUrl) => {
+        if (!url) return null;
+        if (url.startsWith("http://") || url.startsWith("https://")) return url;
+        const base = (baseUrl || "").replace(/\/$/, "");
+        return base + (url.startsWith("/") ? url : "/" + url);
     };
 
     /** iOS specific: map mimeType to UTI */
@@ -171,10 +198,12 @@ const DocumentMessageCard = ({ mediaNode, isMine, messageId, docIndex }) => {
                 mediaNode.localUri = destUri;
                 setDownloadState("done");
                 await openFile(destUri, mimeType);
-            } else if (mediaNode.url) {
                 // If the server provides a URL instead of base64
+                const downloadUrl = resolveDocumentUrl(mediaNode.url, serverBaseUrl);
+                if (!downloadUrl) throw new Error("No download URL available");
+
                 const downloadResumable = FileSystem.createDownloadResumable(
-                    mediaNode.url,
+                    downloadUrl,
                     destUri,
                     {},
                     (downloadProgress) => {
@@ -220,7 +249,7 @@ const DocumentMessageCard = ({ mediaNode, isMine, messageId, docIndex }) => {
             style={[styles.card, isMine ? styles.cardMine : styles.cardOther]}
             onPress={isMine
                 ? async () => {
-                    const uri = getDynamicLocalUri(mediaNode.localUri) || mediaNode.uri;
+                    const uri = getDynamicLocalUri(mediaNode.localUri) || resolveDocumentUrl(mediaNode.url, serverBaseUrl) || mediaNode.uri;
                     if (!uri) return;
                     await openFile(uri, getMimeType(mediaNode));
                 }

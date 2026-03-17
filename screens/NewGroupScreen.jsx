@@ -16,6 +16,9 @@ import {
 import { Ionicons } from "@expo/vector-icons";
 import * as ImagePicker from "expo-image-picker";
 import EnhancedStorageService from "../utils/storageEnhanced";
+import connectionManager from "../utils/connectionManager";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import socketService from "../utils/socketService";
 
 const EMOJI_AVATARS = [
   "💻",
@@ -86,20 +89,28 @@ const NewGroupScreen = ({ navigation }) => {
     try {
       const avatar = groupImage || getRandomAvatar();
 
+      const myPhone = await AsyncStorage.getItem("userPhoneNumber");
+      const myNormalizedPhone = socketService.normalizePhoneNumber(myPhone);
+
       // Create group object
       const newGroup = {
+        id: EnhancedStorageService.generateId(),
         name: groupName.trim(),
-        description: description.trim() || null, // Optional field
-        avatar, // Stores either URI or Emoji
-        members: [], // Updated by storage service to include creator/phone
-        adminPhone: null, // Set by connection manager or registration
+        description: description.trim() || null,
+        avatar,
+        members: [{ phoneNumber: myNormalizedPhone, name: "You (Admin)", status: "accepted" }],
+        adminPhone: myNormalizedPhone,
+        createdBy: myNormalizedPhone,
         isClosedGroup,
         requireApproval,
         createdAt: Date.now(),
       };
 
-      // Save to AsyncStorage
+      // 1. Save to AsyncStorage locally
       const savedGroup = await EnhancedStorageService.saveGroup(newGroup);
+
+      // 2. Broadcast to server so all members get notified
+      await connectionManager.createGroup(savedGroup);
 
       // Show success message and navigate
       Alert.alert(
